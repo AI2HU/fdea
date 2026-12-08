@@ -119,8 +119,30 @@ export const SourceMetaSchema = z.object({
   ingested_at: z.string(),
 });
 
+/**
+ * Marks a fullstack page codegen emitted as a typed placeholder: the props its
+ * controller passes and no process UI. The agent replaces every one.
+ */
+export const STUB_PAGE_MARKER = "FDEA stub page";
+
+export const UiBacklogItemSchema = z.object({
+  page: z.string(),
+  route: z.string(),
+  purpose: z.string(),
+  props: z.array(z.string()),
+  permission: z.string().optional(),
+});
+
+export const GenerationArtifactSchema = z.object({
+  job_id: z.string(),
+  object_key: z.string(),
+});
+
 export const GenerationResultSchema = z.object({
-  output_dir: z.string(),
+  /** Local delivery: where the application was generated. */
+  output_dir: z.string().optional(),
+  /** Cloud delivery: the zip archive the application was packed into. */
+  artifact: GenerationArtifactSchema.optional(),
   generated_at: z.string(),
   scaffold: z.object({ kit: z.string(), command: z.string() }),
   fidelity: z.enum(FIDELITIES).default("foundation"),
@@ -130,17 +152,7 @@ export const GenerationResultSchema = z.object({
   mcp: z.boolean().default(false),
   design_kind: z.enum(["inferred", "agent_provided", "shadcn_default"]),
   files: z.array(z.string()),
-  ui_backlog: z
-    .array(
-      z.object({
-        page: z.string(),
-        route: z.string(),
-        purpose: z.string(),
-        props: z.array(z.string()),
-        permission: z.string().optional(),
-      }),
-    )
-    .default([]),
+  ui_backlog: z.array(UiBacklogItemSchema).default([]),
   verification: z.object({
     typecheck: z.enum(["passed", "failed"]),
     build: z.enum(["passed", "failed"]),
@@ -170,7 +182,8 @@ export const ProjectStateSchema = z.object({
   version: z.literal(1),
   id: z.string(),
   name: z.string(),
-  out_dir: z.string(),
+  /** Local delivery only: the directory the application is generated into. */
+  out_dir: z.string().optional(),
   skip_pain: z.boolean().default(false),
   created_at: z.string(),
   seq: z.number().int(),
@@ -200,6 +213,8 @@ export type SourceRole = z.infer<typeof SourceRoleSchema>;
 export type DesignCues = z.infer<typeof DesignCuesSchema>;
 export type SourceMeta = z.infer<typeof SourceMetaSchema>;
 export type GenerationResult = z.infer<typeof GenerationResultSchema>;
+export type UiBacklogItem = z.infer<typeof UiBacklogItemSchema>;
+export type GenerationArtifact = z.infer<typeof GenerationArtifactSchema>;
 export type AnswerRecord = z.infer<typeof AnswerRecordSchema>;
 export type SchemaApproval = z.infer<typeof SchemaApprovalSchema>;
 export type ScopeSelection = z.infer<typeof ScopeSelectionSchema>;

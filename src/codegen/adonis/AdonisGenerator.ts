@@ -4,7 +4,11 @@ import type {
   ApplicationGenerator,
   GenerationInput,
 } from "../../application/ports.js";
-import type { GenerationResult } from "../../contracts/project.js";
+import type { ProcessModel } from "../../contracts/processModel.js";
+import type {
+  GenerationResult,
+  UiBacklogItem,
+} from "../../contracts/project.js";
 import type { FdeaError, Result } from "../../domain/result.js";
 import { SpawnRunner, tail, type CommandRunner } from "../runner.js";
 import {
@@ -18,8 +22,10 @@ import {
   cloudDatabaseConfig,
   cloudEnvFile,
   cloudEnvSchema,
+  cloudEnvTestFile,
   gitignoreForLocal,
   localDatabaseConfig,
+  localEnvFile,
 } from "./database.js";
 import {
   databaseName,
@@ -36,7 +42,8 @@ import {
   mailDriveEnvFile,
   mailDriveEnvSchema,
 } from "./mailDrive.js";
-import { uiBacklog } from "./emitUi.js";
+import { file } from "../files.js";
+import { backlogItems, uiBacklog } from "./emitUi.js";
 import { buildPlan } from "./plan.js";
 
 const SCAFFOLD_ARGS = ["--kit=vue", "--pkg=npm", "--skip-migrations"] as const;
@@ -71,6 +78,10 @@ export class AdonisGenerator implements ApplicationGenerator {
       input.outDir,
       (outDir) => this.run(input, outDir),
     );
+  }
+
+  backlog(model: ProcessModel): UiBacklogItem[] {
+    return backlogItems(uiBacklog(buildPlan(model)));
   }
 
   private exec(
@@ -130,7 +141,7 @@ export class AdonisGenerator implements ApplicationGenerator {
       await rm(join(outDir, path), { force: true });
     }
     const plan = buildPlan(input.model);
-    const files = emitProject(input);
+    const files = [...emitProject(input), file("ROADMAP.md", input.roadmap)];
     await writeAll(outDir, files);
 
     await appendFile(
@@ -163,7 +174,7 @@ export class AdonisGenerator implements ApplicationGenerator {
 
     const backlog = uiBacklog(plan);
     const limitations = [
-      `Codegen emits the foundation only (data, HTTP, auth,${input.mcp ? " MCP," : ""} design tokens, shell). Process Inertia pages are not generated — write a multi-step plan from UI.md, then implement them with full creative freedom.`,
+      `Codegen emits the foundation only (data, HTTP, auth,${input.mcp ? " MCP," : ""} design tokens, shell). Process Inertia pages are typed stubs with no UI — write a multi-step plan from UI.md, then replace them with full creative freedom.`,
       "The foundation shell uses a light theme; process UI may change that.",
       "The design font is applied by name; web fonts are not bundled.",
       "Sign-up is closed; create users with `node ace user:create`.",
@@ -261,15 +272,7 @@ export class AdonisGenerator implements ApplicationGenerator {
       mcp: input.mcp,
       design_kind: input.design.kind,
       files: files.map((generated) => generated.path),
-      ui_backlog: backlog.map((item) => ({
-        page: item.page,
-        route: item.route,
-        purpose: item.purpose,
-        props: [...item.props],
-        ...(item.permission === undefined
-          ? {}
-          : { permission: item.permission }),
-      })),
+      ui_backlog: backlogItems(backlog),
       verification: {
         typecheck: passed ? "passed" : "failed",
         build: built ? "passed" : "failed",
@@ -309,6 +312,7 @@ export class AdonisGenerator implements ApplicationGenerator {
       );
     }
     await writeFile(configPath, patched);
+    await this.patchEnvFiles(outDir, [".env.example", ".env"], localEnvFile);
     await mkdir(join(outDir, "storage"), { recursive: true });
     await writeFile(join(outDir, "storage", ".gitkeep"), "");
     const ignorePath = join(outDir, ".gitignore");
@@ -316,6 +320,27 @@ export class AdonisGenerator implements ApplicationGenerator {
       ignorePath,
       gitignoreForLocal(await readFile(ignorePath, "utf8")),
     );
+  }
+
+  /** Patches each env file that exists; a file of an unexpected shape fails the step. */
+  private async patchEnvFiles(
+    outDir: string,
+    envFiles: readonly string[],
+    patch: (source: string) => string | undefined,
+  ): Promise<void> {
+    for (const envFile of envFiles) {
+      const path = join(outDir, envFile);
+      const source = await readFile(path, "utf8").catch(() => undefined);
+      if (source === undefined) continue;
+      const updated = patch(source);
+      if (updated === undefined) {
+        throw new StepFailure(
+          "configure_database",
+          `${envFile} has an unexpected shape`,
+        );
+      }
+      await writeFile(path, updated);
+    }
   }
 
   private async switchToPostgres(outDir: string, name: string): Promise<void> {
@@ -332,19 +357,13 @@ export class AdonisGenerator implements ApplicationGenerator {
       );
     }
     await writeFile(envSchemaPath, schema);
-    for (const envFile of [".env.example", ".env"]) {
-      const path = join(outDir, envFile);
-      const source = await readFile(path, "utf8").catch(() => undefined);
-      if (source === undefined) continue;
-      const updated = cloudEnvFile(source, databaseName(name));
-      if (updated === undefined) {
-        throw new StepFailure(
-          "configure_database",
-          `${envFile} has an unexpected shape`,
-        );
-      }
-      await writeFile(path, updated);
-    }
+    const database = databaseName(name);
+    await this.patchEnvFiles(outDir, [".env.example", ".env"], (source) =>
+      cloudEnvFile(source, database),
+    );
+    await this.patchEnvFiles(outDir, [".env.test"], (source) =>
+      cloudEnvTestFile(source, database),
+    );
     await this.exec(
       "install_postgres",
       outDir,

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ProjectStore } from "../application/ports.js";
 import { ProjectStateSchema, type ProjectState } from "../contracts/project.js";
 import {
   err,
@@ -16,9 +17,34 @@ export const resolveHome = (env: NodeJS.ProcessEnv = process.env): string =>
     ? env["FDEA_HOME"]
     : join(homedir(), ".fdea");
 
-const PROJECT_ID = /^prj_[0-9a-f]{8}$/;
+export const PROJECT_ID = /^prj_[0-9a-f]{8}$/;
 
-export class ProjectStore {
+export const newProjectId = (): string =>
+  `prj_${randomBytes(4).toString("hex")}`;
+
+export const initialProjectState = (input: {
+  readonly id: string;
+  readonly name: string;
+  readonly outDir: string | undefined;
+  readonly skipPain: boolean;
+  readonly createdAt: string;
+}): ProjectState => ({
+  version: 1,
+  id: input.id,
+  name: input.name,
+  ...(input.outDir === undefined ? {} : { out_dir: input.outDir }),
+  skip_pain: input.skipPain,
+  created_at: input.createdAt,
+  seq: 0,
+  directives: {},
+  sources: [],
+  opportunity_seq: 0,
+  model_seq: 0,
+  answers: [],
+});
+
+/** Local delivery: projects under FDEA_HOME/projects, written atomically. */
+export class DiskProjectStore implements ProjectStore {
   constructor(private readonly home: string) {}
 
   projectDir(id: string): string {
@@ -33,26 +59,17 @@ export class ProjectStore {
     return join(this.projectDir(id), "sources");
   }
 
-  async create(
-    name: string,
-    outDir: string,
-    skipPain = false,
-  ): Promise<Result<ProjectState, FdeaError>> {
-    const id = `prj_${randomBytes(4).toString("hex")}`;
-    const state: ProjectState = {
-      version: 1,
+  async create(input: {
+    readonly name: string;
+    readonly outDir: string | undefined;
+    readonly skipPain: boolean;
+  }): Promise<Result<ProjectState, FdeaError>> {
+    const id = newProjectId();
+    const state = initialProjectState({
       id,
-      name,
-      out_dir: outDir,
-      skip_pain: skipPain,
-      created_at: new Date().toISOString(),
-      seq: 0,
-      directives: {},
-      sources: [],
-      opportunity_seq: 0,
-      model_seq: 0,
-      answers: [],
-    };
+      ...input,
+      createdAt: new Date().toISOString(),
+    });
     try {
       await mkdir(join(this.projectDir(id), "sources"), { recursive: true });
     } catch (cause) {
@@ -146,5 +163,11 @@ export class ProjectStore {
     } catch (cause) {
       return err({ tag: "storage_failure", message: messageOf(cause) });
     }
+  }
+
+  async sourceMediaLocation(
+    reference: string,
+  ): Promise<Result<string, FdeaError>> {
+    return ok(reference);
   }
 }

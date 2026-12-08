@@ -1,5 +1,6 @@
-const LOCAL_DB_PATH = "app.tmpPath('db.sqlite3')";
-const LOCAL_DB_TARGET = "`${process.cwd()}/storage/db.sqlite3`";
+// The starter kit keeps its SQLite file in ./tmp, named by DB_DATABASE.
+const LOCAL_DB_PATH = "app.tmpPath(env.get('DB_DATABASE'))";
+const LOCAL_DB_TARGET = "`${process.cwd()}/storage/${env.get('DB_DATABASE')}`";
 
 const APP_IMPORT = "import app from '@adonisjs/core/services/app'\n";
 
@@ -41,40 +42,60 @@ const dbConfig = defineConfig({
 export default dbConfig
 `;
 
-const ENV_SCHEMA_MARKER = "  // Session";
+/** The kit's env schema entry for its SQLite file name. */
+const KIT_ENV_SCHEMA = "  // Database\n  DB_DATABASE: Env.schema.string(),\n";
 
+/** Replaces the kit's SQLite entry with the PostgreSQL connection variables. */
 export const cloudEnvSchema = (source: string): string | undefined =>
-  source.includes(ENV_SCHEMA_MARKER)
+  source.includes(KIT_ENV_SCHEMA)
     ? source.replace(
-        ENV_SCHEMA_MARKER,
+        KIT_ENV_SCHEMA,
         `  // Database
   DB_HOST: Env.schema.string({ format: 'host' }),
   DB_PORT: Env.schema.number(),
   DB_USER: Env.schema.string(),
   DB_PASSWORD: Env.schema.string.optional(),
   DB_DATABASE: Env.schema.string(),
-
-${ENV_SCHEMA_MARKER}`,
+`,
       )
     : undefined;
 
-const ENV_FILE_MARKER = "# Session";
+const KIT_ENV_COMMENT = "# Database (file name inside ./tmp)\n";
+const KIT_ENV_FILE = `${KIT_ENV_COMMENT}DB_DATABASE=db.sqlite3`;
+const KIT_ENV_TEST = "DB_DATABASE=test.sqlite3";
 
+/** Replaces the kit's SQLite file name in .env and .env.example with PostgreSQL. */
 export const cloudEnvFile = (
   source: string,
   database: string,
 ): string | undefined =>
-  source.includes(ENV_FILE_MARKER)
+  source.includes(KIT_ENV_FILE)
     ? source.replace(
-        ENV_FILE_MARKER,
+        KIT_ENV_FILE,
         `# Database
 DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_USER=postgres
 DB_PASSWORD=
-DB_DATABASE=${database}
+DB_DATABASE=${database}`,
+      )
+    : undefined;
 
-${ENV_FILE_MARKER}`,
+/** Points the test runner at its own PostgreSQL database, never the development one. */
+export const cloudEnvTestFile = (
+  source: string,
+  database: string,
+): string | undefined =>
+  source.includes(KIT_ENV_TEST)
+    ? source.replace(KIT_ENV_TEST, `DB_DATABASE=${database}_test`)
+    : undefined;
+
+/** The SQLite file moves from ./tmp to ./storage on local deployment. */
+export const localEnvFile = (source: string): string | undefined =>
+  source.includes(KIT_ENV_COMMENT)
+    ? source.replace(
+        KIT_ENV_COMMENT,
+        "# Database (file name inside ./storage)\n",
       )
     : undefined;
 

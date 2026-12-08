@@ -35,6 +35,12 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node scripts/fdea.mjs mcp",
+    "serve": "node scripts/fdea.mjs serve",
+    "db:migrate": "node scripts/fdea.mjs db migrate",
+    "account:create": "node scripts/fdea.mjs account create",
+    "account:list": "node scripts/fdea.mjs account list",
+    "account:key-create": "node scripts/fdea.mjs account key-create",
+    "account:key-revoke": "node scripts/fdea.mjs account key-revoke",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "format": "oxfmt .",
@@ -43,11 +49,15 @@
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1186.0",
+    "@aws-sdk/s3-request-presigner": "^3.1186.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@mozilla/readability": "^0.6.0",
     "commander": "^15.0.0",
+    "fflate": "^0.8.4",
     "linkedom": "^0.18.13",
     "mammoth": "^1.13.0",
+    "pg": "^8.23.1",
     "sharp": "^0.35.5",
     "tesseract.js": "^7.0.0",
     "unpdf": "^1.9.0",
@@ -55,6 +65,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
     "oxfmt": "^0.73.0",
     "oxlint": "^1.88.0",
     "typescript": "^5.9.0",

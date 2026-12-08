@@ -13,21 +13,21 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, ToolDescription> = {
     cli: "init",
     readOnly: false,
     description:
-      "Start a project for one piece of software and choose the empty directory it will be generated into. Pass skip_pain when the user wants to skip pain analysis: the sources are then the specification and are applied as asked. Returns project_id used by every other tool.",
+      "Start a project for one piece of software. On the local server, choose the empty directory it will be generated into (out_dir); the cloud server delivers a zip archive instead and ignores out_dir. Pass skip_pain when the user wants to skip pain analysis: the sources are then the specification and are applied as asked. Returns project_id used by every other tool.",
   },
   ingest_source: {
     title: "Ingest a document",
     cli: "ingest",
     readOnly: false,
     description:
-      "Add a documentation source: a URL, a local file (PDF, DOCX, Markdown, text, HTML) or an image. Text is extracted and stored; images are OCRed. Use role design for brand or UI references so the design can be inferred. Then use read_source to read the text.",
+      "Add a documentation source: a URL, a local file (PDF, DOCX, Markdown, text, HTML) or an image. The cloud server cannot read local paths: send files as inline base64. Text is extracted and stored; images are OCRed. Use role design for brand or UI references so the design can be inferred. Then use read_source to read the text.",
   },
   list_sources: {
     title: "List ingested sources",
     cli: "sources",
     readOnly: true,
     description:
-      "List the sources of a project with their kind, size, stored image path and extraction limitations.",
+      "List the sources of a project with their kind, size, stored image (stored_path on the local server, a signed media_url on the cloud server) and extraction limitations.",
   },
   read_source: {
     title: "Read source text",
@@ -146,12 +146,20 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, ToolDescription> = {
     cli: "generate",
     readOnly: false,
     description:
-      "Generate a Vue artifact. fullstack: AdonisJS with Lucid, HTTP, auth, optional RBAC, optional MCP, design tokens, shell — process pages via UI.md. static: Astro static website with typed content collections, design tokens and layout — pages via UI.md (no server, database, auth or MCP). A prototype is generated the same way and ships the submitted mock data (seeded with db:seed on fullstack, JSON content on static). Refuses until clarifications for the chosen fidelity and stack are settled.",
+      "Generate a Vue artifact. fullstack: AdonisJS with Lucid, HTTP, auth, optional RBAC, optional MCP, design tokens, shell — process pages via UI.md. static: Astro static website with typed content collections, design tokens and layout — pages via UI.md (no server, database, auth or MCP). A prototype is generated the same way and ships the submitted mock data (seeded with db:seed on fullstack, JSON content on static). Refuses until clarifications for the chosen fidelity and stack are settled. The local server generates into out_dir and returns the result. The cloud server queues a job and returns its job_id: poll project_status until generation_job.status is succeeded, then download the zip from artifact_url (signed, short-lived).",
   },
   project_status: {
     title: "Project status",
     cli: "status",
     readOnly: true,
-    description: "Summarize the project and list what still blocks generation.",
+    description:
+      "Summarize the project and list what still blocks generation. On the cloud server, generation_job reports the generation job and, once it succeeded, a signed artifact_url to download the zip and verification: whether the generated application passed its typecheck and build (a succeeded job can hold a failing application).",
+  },
+  get_implementation_plan: {
+    title: "Get the implementation plan",
+    cli: "plan",
+    readOnly: true,
+    description:
+      "Return the roadmap the agent follows after generation: summary, directives, constraints (settled and open unknowns, static write limits), ordered steps (obtain the application, verify the foundation, write and show the UI plan, layout, one step per backlog page, final verification), the page backlog, acceptance checks, and the artifact (output_dir locally; job status and signed download URL on the cloud server; once generated, whether the application passed its typecheck and build). Available once the project is ready to generate, and after generation. The same roadmap ships as ROADMAP.md in the generated application.",
   },
 };

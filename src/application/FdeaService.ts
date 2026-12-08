@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { MockData } from "../contracts/mockData.js";
 import type { OpportunityMap } from "../contracts/opportunityMap.js";
 import type { ProcessModel } from "../contracts/processModel.js";
 import type {
   DesignSpec,
   Fidelity,
+  GenerationResult,
   SourceMeta,
   SourceRole,
   Stack,
@@ -47,10 +48,40 @@ import {
   selectedOpportunity,
 } from "../process/opportunity.js";
 import { mockDataIssues } from "../process/mockData.js";
+import { kebabCase } from "../process/naming.js";
 import { buildDatabaseSchemaPreview } from "../process/schemaPreview.js";
 import { integrityIssues, type EvidenceVerifier } from "../process/validate.js";
-import type { ProjectStore } from "../store/ProjectStore.js";
-import type { ApplicationGenerator } from "./ports.js";
+import type {
+  ApplicationGenerator,
+  Delivery,
+  GenerationInput,
+  GenerationJobView,
+  ProjectStore,
+} from "./ports.js";
+import {
+  buildImplementationPlan,
+  renderRoadmap,
+  verificationFailed,
+  type ArtifactVerification,
+  type ImplementationPlan,
+  type PlanArtifact,
+  type PlanDirectives,
+} from "./roadmap.js";
+
+/**
+ * The checks of the last generation: locally, of the application in out_dir;
+ * on the cloud server, only when that generation produced the given job.
+ */
+const verificationOf = (
+  state: ProjectState,
+  jobId?: string,
+): { verification?: ArtifactVerification } => {
+  const generation = state.generation;
+  if (generation === undefined) return {};
+  if (jobId !== undefined && generation.artifact?.job_id !== jobId) return {};
+  const { typecheck, build } = generation.verification;
+  return { verification: { typecheck, build } };
+};
 
 export interface FdeaServiceDeps {
   readonly store: ProjectStore;
@@ -58,7 +89,13 @@ export interface FdeaServiceDeps {
   readonly generator: ApplicationGenerator;
   readonly fetch?: Fetcher | undefined;
   readonly now?: () => Date;
+  /** local (default): generate into out_dir. cloud: queue a job that delivers a zip. */
+  readonly delivery?: Delivery | undefined;
 }
+
+type ReadyGeneration = Omit<GenerationInput, "outDir" | "roadmap"> & {
+  readonly directives: PlanDirectives;
+};
 
 const normalize = (text: string): string =>
   text.toLowerCase().replace(/\s+/g, " ").trim();
@@ -82,27 +119,55 @@ export interface SourceSummary {
   readonly name: string;
   readonly origin: SourceMeta["origin"];
   readonly text_chars: number;
-  readonly stored_path: string | undefined;
+  /** Local delivery: path of the stored image. */
+  readonly stored_path?: string | undefined;
+  /** Cloud delivery: signed URL of the stored image. */
+  readonly media_url?: string | undefined;
+  /** Paths (local) or signed URLs (cloud) of images embedded in the document. */
   readonly embedded_images: readonly string[];
   readonly limitations: readonly string[];
 }
 
-const summarize = (source: SourceMeta): SourceSummary => ({
-  id: source.id,
-  kind: source.kind,
-  role: source.role,
-  name: source.name,
-  origin: source.origin,
-  text_chars: source.text_chars,
-  stored_path: source.stored_path,
-  embedded_images: source.embedded_images,
-  limitations: source.limitations,
-});
-
 export class FdeaService {
   private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly delivery: Delivery;
 
-  constructor(private readonly deps: FdeaServiceDeps) {}
+  constructor(private readonly deps: FdeaServiceDeps) {
+    this.delivery = deps.delivery ?? { mode: "local" };
+  }
+
+  private async summarize(
+    source: SourceMeta,
+  ): Promise<Result<SourceSummary, FdeaError>> {
+    const base = {
+      id: source.id,
+      kind: source.kind,
+      role: source.role,
+      name: source.name,
+      origin: source.origin,
+      text_chars: source.text_chars,
+      limitations: source.limitations,
+    };
+    if (this.delivery.mode === "local") {
+      return ok({
+        ...base,
+        stored_path: source.stored_path,
+        embedded_images: source.embedded_images,
+      });
+    }
+    const embedded: string[] = [];
+    for (const reference of source.embedded_images) {
+      const located = await this.deps.store.sourceMediaLocation(reference);
+      if (!located.ok) return located;
+      embedded.push(located.value);
+    }
+    if (source.stored_path === undefined) {
+      return ok({ ...base, embedded_images: embedded });
+    }
+    const media = await this.deps.store.sourceMediaLocation(source.stored_path);
+    if (!media.ok) return media;
+    return ok({ ...base, media_url: media.value, embedded_images: embedded });
+  }
 
   private timestamp(): string {
     return (this.deps.now?.() ?? new Date()).toISOString();
@@ -135,37 +200,42 @@ export class FdeaService {
 
   async createProject(input: {
     name: string;
-    out_dir: string;
+    out_dir?: string | undefined;
     skip_pain?: boolean | undefined;
   }): Promise<
     Result<
       {
         project_id: string;
         name: string;
-        out_dir: string;
+        delivery: Delivery["mode"];
+        out_dir?: string;
         skip_pain: boolean;
         next: string;
       },
       FdeaError
     >
   > {
-    if (!isAbsolute(input.out_dir)) {
+    const local = this.delivery.mode === "local";
+    if (local && (input.out_dir === undefined || !isAbsolute(input.out_dir))) {
       return err({
         tag: "invalid_input",
         message: "out_dir must be an absolute path.",
       });
     }
     const skipPain = input.skip_pain === true;
-    const created = await this.deps.store.create(
-      input.name,
-      input.out_dir,
+    const created = await this.deps.store.create({
+      name: input.name,
+      outDir: local ? input.out_dir : undefined,
       skipPain,
-    );
+    });
     if (!created.ok) return created;
     return ok({
       project_id: created.value.id,
       name: created.value.name,
-      out_dir: created.value.out_dir,
+      delivery: this.delivery.mode,
+      ...(created.value.out_dir === undefined
+        ? {}
+        : { out_dir: created.value.out_dir }),
       skip_pain: created.value.skip_pain,
       next: skipPain
         ? "Ingest the documentation with ingest_source, read it, then submit_process_model for everything those sources ask to build, as asked. Do not analyze pains or submit an opportunity map."
@@ -205,6 +275,13 @@ export class FdeaService {
         message: "Provide exactly one of url, path or inline.",
       });
     }
+    if (this.delivery.mode === "cloud" && input.path !== undefined) {
+      return err({
+        tag: "invalid_input",
+        message:
+          "The cloud server cannot read local paths. Send the file as inline (name, base64, media_type) or as a url.",
+      });
+    }
     const source: SourceInput =
       input.url !== undefined
         ? { kind: "url", url: input.url }
@@ -230,7 +307,9 @@ export class FdeaService {
         (existing) => existing.sha256 === sha256 && existing.role === role,
       );
       if (duplicate !== undefined) {
-        return ok({ ...summarize(duplicate), preview: "(already ingested)" });
+        const summary = await this.summarize(duplicate);
+        if (!summary.ok) return summary;
+        return ok({ ...summary.value, preview: "(already ingested)" });
       }
       const id = `src_${String(state.sources.length + 1).padStart(2, "0")}_${sha256.slice(0, 6)}`;
 
@@ -304,8 +383,10 @@ export class FdeaService {
         ...state,
         sources: [...state.sources, meta],
       };
+      const summary = await this.summarize(meta);
+      if (!summary.ok) return summary;
       return this.commit(next, {
-        ...summarize(meta),
+        ...summary.value,
         preview: text.slice(0, 600),
       });
     });
@@ -314,9 +395,15 @@ export class FdeaService {
   async listSources(input: {
     project_id: string;
   }): Promise<Result<{ sources: SourceSummary[] }, FdeaError>> {
-    return this.withProject(input.project_id, async (state) =>
-      ok({ sources: state.sources.map(summarize) }),
-    );
+    return this.withProject(input.project_id, async (state) => {
+      const sources: SourceSummary[] = [];
+      for (const source of state.sources) {
+        const summary = await this.summarize(source);
+        if (!summary.ok) return summary;
+        sources.push(summary.value);
+      }
+      return ok({ sources });
+    });
   }
 
   async readSource(input: {
@@ -1119,7 +1206,8 @@ export class FdeaService {
       {
         project_id: string;
         name: string;
-        out_dir: string;
+        delivery: Delivery["mode"];
+        out_dir: string | null;
         directives: ProjectState["directives"];
         skip_pain: boolean;
         sources: number;
@@ -1128,11 +1216,15 @@ export class FdeaService {
         model: { actors: number; entities: number; steps: number } | null;
         mock_data: { entities: number; rows: number } | null;
         schema_approved: boolean;
+        access_approved: boolean;
         clarifications: { open: number; answered: number };
         design: DesignSpec["kind"];
         ready: boolean;
         blockers: string[];
         generation: ProjectState["generation"] | null;
+        generation_job?:
+          | (GenerationJobView & { verification?: ArtifactVerification })
+          | null;
       },
       FdeaError
     >
@@ -1140,10 +1232,16 @@ export class FdeaService {
     return this.withProject(input.project_id, async (state) => {
       const clarifications = deriveClarifications(state);
       const blockers = readinessBlockers(state);
+      const job =
+        this.delivery.mode === "cloud"
+          ? await this.delivery.queue.latest(state.id)
+          : undefined;
+      if (job !== undefined && !job.ok) return job;
       return ok({
         project_id: state.id,
         name: state.name,
-        out_dir: state.out_dir,
+        delivery: this.delivery.mode,
+        out_dir: state.out_dir ?? null,
         directives: state.directives,
         skip_pain: state.skip_pain,
         sources: state.sources.length,
@@ -1180,53 +1278,246 @@ export class FdeaService {
         ready: blockers.length === 0,
         blockers,
         generation: state.generation ?? null,
+        ...(job === undefined
+          ? {}
+          : {
+              generation_job:
+                job.value === undefined
+                  ? null
+                  : {
+                      ...job.value,
+                      ...verificationOf(state, job.value.job_id),
+                    },
+            }),
       });
     });
   }
 
+  /** What generate_application needs, or why the project is not ready. */
+  private readyGeneration(
+    state: ProjectState,
+  ): Result<ReadyGeneration, FdeaError> {
+    const blockers = readinessBlockers(state);
+    const { fidelity, stack, rbac, mcp, deployment } = state.directives;
+    const access = lacksDatabase(state)
+      ? { rbac: false, mcp: false, deployment: "none" as const }
+      : rbac === undefined ||
+          mcp === undefined ||
+          deployment === undefined ||
+          deployment === "none"
+        ? undefined
+        : { rbac, mcp, deployment };
+    if (
+      blockers.length > 0 ||
+      state.model === undefined ||
+      fidelity === undefined ||
+      stack === undefined ||
+      access === undefined
+    ) {
+      return err({
+        tag: "not_ready",
+        message:
+          "The project is not ready to generate. Resolve the blockers first.",
+        blockers,
+      });
+    }
+    return ok({
+      projectName: state.name,
+      model: state.model,
+      fidelity,
+      stack,
+      ...access,
+      design: resolveDesign(state),
+      mockData: fidelity === "prototype" ? state.mock_data : undefined,
+      directives: { fidelity, stack, ...access },
+    });
+  }
+
+  private roadmapOf(state: ProjectState, ready: ReadyGeneration): string {
+    return renderRoadmap(
+      buildImplementationPlan({
+        state,
+        model: ready.model,
+        directives: ready.directives,
+        backlog: this.deps.generator.backlog(ready.model, ready.stack),
+        delivery: this.delivery.mode,
+        artifact: { status: "not_generated" },
+        blockers: [],
+      }),
+    );
+  }
+
   async generateApplication(input: {
     project_id: string;
-  }): Promise<Result<NonNullable<ProjectState["generation"]>, FdeaError>> {
-    return this.withProject(input.project_id, async (state) => {
-      const blockers = readinessBlockers(state);
-      const { fidelity, stack, rbac, mcp, deployment } = state.directives;
-      const access = lacksDatabase(state)
-        ? { rbac: false, mcp: false, deployment: "none" as const }
-        : rbac === undefined ||
-            mcp === undefined ||
-            deployment === undefined ||
-            deployment === "none"
-          ? undefined
-          : { rbac, mcp, deployment };
-      if (
-        blockers.length > 0 ||
-        state.model === undefined ||
-        fidelity === undefined ||
-        stack === undefined ||
-        access === undefined
-      ) {
-        return err({
-          tag: "not_ready",
-          message:
-            "The project is not ready to generate. Resolve the blockers first.",
-          blockers,
+  }): Promise<
+    Result<GenerationResult | (GenerationJobView & { next: string }), FdeaError>
+  > {
+    return this.withProject<
+      GenerationResult | (GenerationJobView & { next: string })
+    >(input.project_id, async (state) => {
+      const ready = this.readyGeneration(state);
+      if (!ready.ok) return ready;
+      if (this.delivery.mode === "cloud") {
+        const job = await this.delivery.queue.enqueue(state.id);
+        if (!job.ok) return job;
+        return ok({
+          ...job.value,
+          next: "Generation runs in the background. Poll project_status until generation_job.status is succeeded, check generation_job.verification, then call get_implementation_plan and download artifact.url.",
         });
       }
+      if (state.out_dir === undefined) {
+        return err({
+          tag: "invalid_input",
+          message: "This project has no out_dir to generate into.",
+        });
+      }
+      const { directives: _directives, ...generation } = ready.value;
       const generated = await this.deps.generator.generate({
-        projectName: state.name,
+        ...generation,
         outDir: state.out_dir,
-        model: state.model,
-        fidelity,
-        stack,
-        ...access,
-        design: resolveDesign(state),
-        mockData: fidelity === "prototype" ? state.mock_data : undefined,
+        roadmap: this.roadmapOf(state, ready.value),
       });
       if (!generated.ok) return generated;
       return this.commit(
         { ...state, generation: generated.value },
         generated.value,
       );
+    });
+  }
+
+  /**
+   * Cloud delivery: runs one queued generation into workdir, packs it into an
+   * archive and records the result. The project is not locked while the
+   * application is generated, so status calls stay responsive.
+   */
+  async runGenerationJob(input: {
+    project_id: string;
+    job_id: string;
+    workdir: string;
+  }): Promise<Result<GenerationResult, FdeaError>> {
+    const delivery = this.delivery;
+    if (delivery.mode !== "cloud") {
+      return err({
+        tag: "invalid_input",
+        message: "Generation jobs run only on the cloud server.",
+      });
+    }
+    const prepared = await this.withProject(input.project_id, async (state) => {
+      const ready = this.readyGeneration(state);
+      if (!ready.ok) return ready;
+      const { directives: _directives, ...generation } = ready.value;
+      return ok<GenerationInput>({
+        ...generation,
+        outDir: join(input.workdir, kebabCase(state.name) || "app"),
+        roadmap: this.roadmapOf(state, ready.value),
+      });
+    });
+    if (!prepared.ok) return prepared;
+    const generated = await this.deps.generator.generate(prepared.value);
+    if (!generated.ok) return generated;
+    const packed = await delivery.packager.pack({
+      directory: generated.value.output_dir ?? prepared.value.outDir,
+      projectId: input.project_id,
+      jobId: input.job_id,
+    });
+    if (!packed.ok) return packed;
+    const { output_dir: _outputDir, ...rest } = generated.value;
+    const result: GenerationResult = {
+      ...rest,
+      artifact: { job_id: input.job_id, object_key: packed.value.objectKey },
+    };
+    return this.withProject(input.project_id, async (state) =>
+      this.commit({ ...state, generation: result }, result),
+    );
+  }
+
+  private async planArtifact(
+    state: ProjectState,
+  ): Promise<Result<PlanArtifact, FdeaError>> {
+    if (this.delivery.mode === "local") {
+      return ok(
+        state.generation?.output_dir === undefined
+          ? { status: "not_generated" }
+          : {
+              status: "ready",
+              output_dir: state.generation.output_dir,
+              ...verificationOf(state),
+            },
+      );
+    }
+    const job = await this.delivery.queue.latest(state.id);
+    if (!job.ok) return job;
+    if (job.value === undefined) return ok({ status: "not_generated" });
+    const { job_id, status, error, artifact_url, artifact_url_expires_at } =
+      job.value;
+    return ok({
+      status,
+      job_id,
+      ...(artifact_url === undefined ? {} : { url: artifact_url }),
+      ...(artifact_url_expires_at === undefined
+        ? {}
+        : { url_expires_at: artifact_url_expires_at }),
+      ...(error === undefined ? {} : { error }),
+      ...(status === "succeeded" ? verificationOf(state, job_id) : {}),
+    });
+  }
+
+  async getImplementationPlan(input: {
+    project_id: string;
+  }): Promise<Result<ImplementationPlan & { next: string }, FdeaError>> {
+    return this.withProject(input.project_id, async (state) => {
+      const blockers = readinessBlockers(state);
+      const generation = state.generation;
+      let directives: PlanDirectives;
+      if (generation !== undefined) {
+        directives = {
+          fidelity: generation.fidelity,
+          stack: generation.stack,
+          rbac: generation.rbac,
+          mcp: generation.mcp,
+          deployment: generation.deployment,
+        };
+      } else {
+        const ready = this.readyGeneration(state);
+        if (!ready.ok) return ready;
+        directives = ready.value.directives;
+      }
+      if (state.model === undefined) {
+        return err({
+          tag: "not_ready",
+          message: "Submit a process model first.",
+          blockers,
+        });
+      }
+      const artifact = await this.planArtifact(state);
+      if (!artifact.ok) return artifact;
+      const plan = buildImplementationPlan({
+        state,
+        model: state.model,
+        directives,
+        backlog:
+          generation?.ui_backlog ??
+          this.deps.generator.backlog(state.model, directives.stack),
+        delivery: this.delivery.mode,
+        artifact: artifact.value,
+        blockers: generation === undefined ? [] : blockers,
+      });
+      const status = artifact.value.status;
+      const failing =
+        "verification" in artifact.value &&
+        verificationFailed(artifact.value.verification);
+      return ok({
+        ...plan,
+        next: failing
+          ? "The generated application failed its own checks (artifact.verification; the compiler output is in project_status generation.verification.output). Fix the foundation during verify_foundation before writing process UI, then follow steps in order."
+          : status === "not_generated"
+            ? "Call generate_application, then follow steps in order."
+            : status === "queued" || status === "running"
+              ? "Generation is in progress. Poll project_status, then call get_implementation_plan again for the download URL."
+              : status === "failed"
+                ? "Generation failed. Fix the cause in artifact.error and call generate_application again."
+                : "Follow steps in order. Show your UI plan to the user before writing process UI code.",
+      });
     });
   }
 }

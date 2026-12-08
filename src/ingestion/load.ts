@@ -12,41 +12,75 @@ import type { Fetcher, LoadedBytes, SourceInput } from "./types.js";
 export const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30_000;
 
-export const defaultFetcher: Fetcher = async (url) => {
-  const response = await fetch(url, {
-    redirect: "follow",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    headers: { "user-agent": "fdea/0.1 (+documentation ingestion)" },
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} ${response.statusText}`);
-  }
-  const declared = Number(response.headers.get("content-length") ?? "0");
-  if (declared > MAX_SOURCE_BYTES) {
-    throw new Error(
-      `The response is ${declared} bytes; the limit is ${MAX_SOURCE_BYTES}`,
-    );
-  }
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  const reader = response.body?.getReader();
-  if (reader === undefined) throw new Error("The response has no body");
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    received += value.byteLength;
-    if (received > MAX_SOURCE_BYTES) {
-      await reader.cancel();
-      throw new Error(`The response exceeds ${MAX_SOURCE_BYTES} bytes`);
+const MAX_REDIRECTS = 5;
+
+/**
+ * Fetches a URL, following redirects itself so that every hop is checked by
+ * guard (the cloud server refuses non-public addresses).
+ */
+export const createFetcher =
+  (guard?: (url: URL) => Promise<void>): Fetcher =>
+  async (url) => {
+    let current = new URL(url);
+    let response: Response | undefined;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (current.protocol !== "http:" && current.protocol !== "https:") {
+        throw new Error(
+          `Only http(s) URLs can be fetched, not ${current.protocol}`,
+        );
+      }
+      await guard?.(current);
+      response = await fetch(current, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        headers: { "user-agent": "fdea/0.1 (+documentation ingestion)" },
+      });
+      const location = response.headers.get("location");
+      if (
+        response.status < 300 ||
+        response.status >= 400 ||
+        location === null
+      ) {
+        break;
+      }
+      await response.body?.cancel();
+      current = new URL(location, current);
+      response = undefined;
     }
-    chunks.push(value);
-  }
-  return {
-    bytes: new Uint8Array(Buffer.concat(chunks)),
-    mediaType: response.headers.get("content-type")?.split(";")[0]?.trim(),
-    finalUrl: response.url === "" ? url : response.url,
+    if (response === undefined) {
+      throw new Error(`More than ${MAX_REDIRECTS} redirects`);
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} ${response.statusText}`);
+    }
+    const declared = Number(response.headers.get("content-length") ?? "0");
+    if (declared > MAX_SOURCE_BYTES) {
+      throw new Error(
+        `The response is ${declared} bytes; the limit is ${MAX_SOURCE_BYTES}`,
+      );
+    }
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error("The response has no body");
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > MAX_SOURCE_BYTES) {
+        await reader.cancel();
+        throw new Error(`The response exceeds ${MAX_SOURCE_BYTES} bytes`);
+      }
+      chunks.push(value);
+    }
+    return {
+      bytes: new Uint8Array(Buffer.concat(chunks)),
+      mediaType: response.headers.get("content-type")?.split(";")[0]?.trim(),
+      finalUrl: current.toString(),
+    };
   };
-};
+
+export const defaultFetcher: Fetcher = createFetcher();
 
 const nameFromUrl = (url: string): string => {
   const { hostname, pathname } = new URL(url);

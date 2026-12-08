@@ -1,3 +1,7 @@
+import {
+  STUB_PAGE_MARKER,
+  type UiBacklogItem,
+} from "../../contracts/project.js";
 import { referenceOptionsName } from "./emitData.js";
 import { file, type GeneratedFile } from "../files.js";
 import { crudPermission } from "../../process/access.js";
@@ -39,6 +43,18 @@ const fieldLines = (fields: ReturnType<typeof createFields>): string =>
             `- \`${attribute(field)}\` (${field.type}${field.required ? ", required" : ""}): ${labelOf(field)}`,
         )
         .join("\n");
+
+/** The backlog as returned in ui_backlog and by ApplicationGenerator.backlog. */
+export const backlogItems = (
+  items: readonly UiPageBacklogItem[],
+): UiBacklogItem[] =>
+  items.map((item) => ({
+    page: item.page,
+    route: item.route,
+    purpose: item.purpose,
+    props: [...item.props],
+    ...(item.permission === undefined ? {} : { permission: item.permission }),
+  }));
 
 export const uiBacklog = (plan: GenerationPlan): UiPageBacklogItem[] => {
   const items: UiPageBacklogItem[] = [];
@@ -87,6 +103,50 @@ export const uiBacklog = (plan: GenerationPlan): UiPageBacklogItem[] => {
   return items;
 };
 
+const escapeHtml = (text: string): string =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+
+/**
+ * One placeholder per backlog page, declaring exactly the props its controller
+ * passes, so the page registry knows every rendered page and the foundation
+ * typechecks before process UI exists. No process UI: the agent replaces it.
+ */
+export const stubPageFiles = (plan: GenerationPlan): GeneratedFile[] =>
+  uiBacklog(plan).map((item) => {
+    const imports = [
+      ...(item.props.some((prop) => prop.includes("Data."))
+        ? ["import type { Data } from '@generated/data'"]
+        : []),
+      "import AppLayout from '~/layouts/app.vue'",
+      "import PageHeader from '~/components/page_header.vue'",
+    ];
+    const props =
+      item.props.length === 0
+        ? ""
+        : `\ndefineProps<{\n${item.props.map((prop) => `  ${prop}`).join("\n")}\n}>()\n`;
+    return file(
+      `inertia/pages/${item.page}.vue`,
+      `<!-- ${STUB_PAGE_MARKER}: replace it with the process UI described in UI.md. Keep the props in step with the controller. -->
+<script setup lang="ts">
+${imports.join("\n")}
+${props}</script>
+
+<template>
+  <AppLayout>
+    <PageHeader
+      title="${escapeHtml(item.purpose)}"
+      description="Not built yet: this page is described in UI.md."
+    />
+  </AppLayout>
+</template>
+`,
+    );
+  });
+
 const entitySection = (plan: EntityPlan, mcp: boolean): string => {
   const { names } = plan;
   const pages = uiBacklog({
@@ -99,7 +159,7 @@ const entitySection = (plan: EntityPlan, mcp: boolean): string => {
       ? `_No Inertia pages (mutations only via ${mcp ? "MCP or " : ""}transitions on other entities)._`
       : pages
           .map(
-            (item) => `### \`${item.page}.tsx\`
+            (item) => `### \`inertia/pages/${item.page}.vue\`
 
 - Route name: \`${item.route}\`
 - Purpose: ${item.purpose}
@@ -172,12 +232,12 @@ export const uiContractFile = (
 
 Codegen built the **foundation** (database, models, validators, controllers, routes, auth,${rbac ? " RBAC," : ""}${mcp ? " MCP," : ""} SES mail, S3 storage, design tokens, and shadcn-style primitives). **Process UI is yours to invent.**
 
-Create every page listed below under \`inertia/pages/\`. Controllers already call \`inertia.render\` with these names and props. You may redesign layouts, navigation, dashboard, marketing surfaces, motion, and components however you want. Prefer the product and design sources over generic admin CRUD.
+Every page listed below exists under \`inertia/pages/\` as a typed stub (marked \`${STUB_PAGE_MARKER}\`): it declares the props its controller passes to \`inertia.render\` and shows no process UI. Replace each stub with the real page; keep its props in step with the controller. You may redesign layouts, navigation, dashboard, marketing surfaces, motion, and components however you want. Prefer the product and design sources over generic admin CRUD.
 
 ## Rules
 
 1. Before writing any code, write a multi-step implementation plan from this contract (shared layout and navigation, then each backlog page with its route, props and mutations${rbac ? ", the permissions each page and action checks" : ""}, then verification) and show it to the user. Implement it step by step; do not start on pages until the plan exists.
-2. Implement every backlog page so the matching route works end-to-end.
+2. Replace every stub page so the matching route works end-to-end. When you are done, no file under \`inertia/pages/\` contains \`${STUB_PAGE_MARKER}\`.
 3. Wire mutations with Adonis Inertia \`Form\` (or \`router\`) to the route names below — do not invent parallel APIs.
 4. ${rbac ? "Hide or disable actions the user cannot perform (`useCan` / `permissions` shared props)." : "RBAC is off; every signed-in user may use every action."}
 5. Keep identity values and labels separate; use transformer props as provided.

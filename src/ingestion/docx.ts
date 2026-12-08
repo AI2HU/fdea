@@ -1,6 +1,5 @@
 import mammoth from "mammoth";
-import { parseHTML } from "linkedom";
-import { nodeToText } from "./htmlText.js";
+import { fragmentToText } from "./htmlText.js";
 import { describeImage } from "./image.js";
 import {
   EMPTY_CUES,
@@ -26,9 +25,6 @@ export const extractDocx = async (
       }),
     },
   );
-  const { document } = parseHTML(`<body>${result.value}</body>`) as unknown as {
-    document: { body: unknown };
-  };
   const limitations = [
     ...new Set(
       result.messages.map((message) => `DOCX conversion: ${message.message}`),
@@ -54,7 +50,7 @@ export const extractDocx = async (
   }
   return {
     kind: "docx",
-    text: nodeToText(document.body),
+    text: fragmentToText(result.value),
     embeddedImages,
     designCues: EMPTY_CUES,
     limitations: [...new Set(limitations)],

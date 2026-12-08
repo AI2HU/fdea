@@ -46,6 +46,8 @@ const HANDLERS: Handlers = {
   approve_access_matrix: (service, input) => service.approveAccessMatrix(input),
   generate_application: (service, input) => service.generateApplication(input),
   project_status: (service, input) => service.projectStatus(input),
+  get_implementation_plan: (service, input) =>
+    service.getImplementationPlan(input),
 };
 
 export const callTool = async <N extends ToolName>(

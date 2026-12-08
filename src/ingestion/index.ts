@@ -19,7 +19,8 @@ import {
 } from "./types.js";
 import { extractWeb } from "./web.js";
 
-export { defaultFetcher } from "./load.js";
+export { createFetcher, defaultFetcher } from "./load.js";
+export { publicOnly } from "./publicAddress.js";
 export { TesseractOcr } from "./ocr.js";
 export type {
   Extraction,

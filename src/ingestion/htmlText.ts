@@ -1,3 +1,5 @@
+import { parseHTML } from "linkedom";
+
 interface DomNode {
   readonly nodeType: number;
   readonly nodeName: string;
@@ -106,4 +108,15 @@ export const nodeToText = (root: unknown): string => {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+};
+
+/**
+ * Text of an HTML fragment. linkedom leaves document.body empty when it parses
+ * a bare <body> fragment, so the fragment is wrapped in a full document.
+ */
+export const fragmentToText = (html: string): string => {
+  const { document } = parseHTML(
+    `<!doctype html><html><body>${html}</body></html>`,
+  ) as unknown as { document: { body: unknown } };
+  return nodeToText(document.body);
 };
