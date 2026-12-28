@@ -24,6 +24,7 @@ import {
   cloudEnvSchema,
   cloudEnvTestFile,
   gitignoreForLocal,
+  localBuildRc,
   localDatabaseConfig,
   localEnvFile,
 } from "./database.js";
@@ -315,6 +316,15 @@ export class AdonisGenerator implements ApplicationGenerator {
     await this.patchEnvFiles(outDir, [".env.example", ".env"], localEnvFile);
     await mkdir(join(outDir, "storage"), { recursive: true });
     await writeFile(join(outDir, "storage", ".gitkeep"), "");
+    const rcPath = join(outDir, "adonisrc.ts");
+    const rc = localBuildRc(await readFile(rcPath, "utf8"));
+    if (rc === undefined) {
+      throw new StepFailure(
+        "configure_database",
+        "adonisrc.ts has no public/** metaFiles entry to follow",
+      );
+    }
+    await writeFile(rcPath, rc);
     const ignorePath = join(outDir, ".gitignore");
     await writeFile(
       ignorePath,

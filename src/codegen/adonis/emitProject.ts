@@ -186,7 +186,7 @@ npm install
 
 ${deploy}
 
-Sign-up is closed. Users are created with \`node ace user:create\`.
+Sign-up is closed. Users are created with \`node ace user:create\`; it prompts for anything left out, so scripts, CI and agents pass every flag: \`node ace user:create --email=you@example.com --full-name="You" --password=...${rbac ? " --role=<slug>" : ""}\`.
 `,
   );
 };

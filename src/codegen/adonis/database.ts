@@ -99,6 +99,29 @@ export const localEnvFile = (source: string): string | undefined =>
       )
     : undefined;
 
+// The kit's last metaFiles entry; build copies metaFiles into build/.
+const KIT_PUBLIC_META = `    {
+      pattern: 'public/**',
+      reloadServer: false,
+    },
+`;
+
+/**
+ * Ships storage/.gitkeep with \`node ace build\`, so the production build (and
+ * the Docker image made from it) has the directory the SQLite file lives in.
+ */
+export const localBuildRc = (source: string): string | undefined =>
+  source.includes(KIT_PUBLIC_META)
+    ? source.replace(
+        KIT_PUBLIC_META,
+        `${KIT_PUBLIC_META}    {
+      pattern: 'storage/.gitkeep',
+      reloadServer: false,
+    },
+`,
+      )
+    : undefined;
+
 export const gitignoreForLocal = (source: string): string =>
   `${source.endsWith("\n") ? source : `${source}\n`}
 # Local database

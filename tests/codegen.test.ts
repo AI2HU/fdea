@@ -8,6 +8,7 @@ import {
   cloudEnvFile,
   cloudEnvSchema,
   cloudEnvTestFile,
+  localBuildRc,
   localDatabaseConfig,
   localEnvFile,
 } from "../src/codegen/adonis/database.js";
@@ -204,6 +205,45 @@ describe("emitted application", () => {
     expect(contentsOf(files, "app/models/user.ts")).toContain("accessTokens");
   });
 
+  it("answers MCP tools with plain JSON as text and structured content", () => {
+    const tools = files.filter((file) =>
+      file.path.startsWith("app/mcp/tools/"),
+    );
+    expect(tools.length).toBeGreaterThan(0);
+    for (const tool of tools) {
+      expect(tool.contents).not.toContain("response.structured(");
+      expect(tool.contents).toContain(
+        "import { toolResult } from '#services/mcp_result'",
+      );
+    }
+    expect(
+      contentsOf(files, "app/mcp/tools/purchase_request_list_tool.ts"),
+    ).toContain(
+      "return toolResult(response, {\n      purchaseRequests: PurchaseRequestTransformer.transform(rows),",
+    );
+    const helper = contentsOf(files, "app/services/mcp_result.ts");
+    expect(helper).toContain("serializer.serializeWithoutWrapping(");
+    expect(helper).toContain(
+      "return [response.text(JSON.stringify(plain)), response.structured(plain)]",
+    );
+  });
+
+  it("lets user:create run without a terminal", () => {
+    for (const rbac of [true, false]) {
+      const command = contentsOf(
+        emitProject(inputFor({ rbac })),
+        "commands/user_create.ts",
+      );
+      expect(command).toContain("declare password?: string");
+      expect(command).toContain(
+        "const password = this.password ?? (await this.prompt.secure<string>(",
+      );
+    }
+    expect(contentsOf(files, "README.md")).toContain(
+      'node ace user:create --email=you@example.com --full-name="You" --password=... --role=<slug>',
+    );
+  });
+
   it("emits no MCP server when MCP is off", () => {
     const plain = emitProject(inputFor({ mcp: false }));
     const paths = plain.map((file) => file.path);
@@ -296,6 +336,17 @@ const dbConfig = defineConfig({
   },
 })
 `;
+  const kitRc = `  metaFiles: [
+    {
+      pattern: 'resources/views/**/*.edge',
+      reloadServer: false,
+    },
+    {
+      pattern: 'public/**',
+      reloadServer: false,
+    },
+  ],
+`;
   const occurrences = (text: string, needle: string): number =>
     text.split(needle).length - 1;
 
@@ -326,9 +377,18 @@ const dbConfig = defineConfig({
     );
   });
 
+  it("ships ./storage with the production build", () => {
+    expect(localBuildRc(kitRc)).toContain(
+      "    {\n      pattern: 'storage/.gitkeep',\n      reloadServer: false,\n    },\n  ],",
+    );
+  });
+
   it("fails loudly when the kit changes shape", () => {
     expect(cloudEnvFile("# Session\n", "x")).toBeUndefined();
     expect(cloudEnvSchema("  // Session\n")).toBeUndefined();
+    expect(
+      localBuildRc(kitRc.replace("public/**", "public/*")),
+    ).toBeUndefined();
     expect(
       localDatabaseConfig(
         kitDatabase.replace("env.get('DB_DATABASE')", "'db'"),
