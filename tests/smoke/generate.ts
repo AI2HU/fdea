@@ -5,6 +5,7 @@ import { createGenerator } from "../../src/composition.js";
 import type { GenerationResult } from "../../src/contracts/project.js";
 import { DiskProjectStore } from "../../src/store/DiskProjectStore.js";
 import {
+  approvingUser,
   PROCESS_TEXT,
   purchaseMockData,
   purchaseModel,
@@ -30,7 +31,7 @@ export const generateCombo = async (
     generator: createGenerator(),
   });
   const call = async (name: ToolName, input: unknown) => {
-    const result = await callTool(service, name, input);
+    const result = await callTool(service, name, input, approvingUser);
     if (!result.ok)
       throw new Error(`${name} failed: ${JSON.stringify(result.error)}`);
     return result.value as Record<string, unknown>;
@@ -89,12 +90,10 @@ export const generateCombo = async (
   if (combo.stack === "fullstack") {
     await call("approve_database_schema", {
       project_id: projectId,
-      approved: true,
     });
     if (combo.rbac) {
       await call("approve_access_matrix", {
         project_id: projectId,
-        approved: true,
       });
     }
   }

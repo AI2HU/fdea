@@ -130,8 +130,9 @@ describe.skipIf(url === undefined)("cloud mode on PostgreSQL", () => {
   });
 
   it("migrates once", async () => {
-    expect(await pendingMigrations(db)).toEqual(["0001_cloud_foundation"]);
-    expect(await migrate(db)).toEqual(["0001_cloud_foundation"]);
+    const all = ["0001_cloud_foundation", "0002_approval_secrets"];
+    expect(await pendingMigrations(db)).toEqual(all);
+    expect(await migrate(db)).toEqual(all);
     expect(await migrate(db)).toEqual([]);
     expect(await pendingMigrations(db)).toEqual([]);
   });
@@ -155,11 +156,35 @@ describe.skipIf(url === undefined)("cloud mode on PostgreSQL", () => {
     );
   });
 
+  it("gives an account one approval secret, apart from its API keys", async () => {
+    expect((await accounts.list())[0]?.has_approval_secret).toBe(false);
+    const { approval_secret: first } =
+      await accounts.createApprovalSecret("acme");
+    expect((await accounts.resolveApprover(first))?.handle).toBe("acme");
+    expect((await accounts.list())[0]?.has_approval_secret).toBe(true);
+    const { approval_secret: second } =
+      await accounts.createApprovalSecret("acme");
+    expect(await accounts.resolveApprover(first)).toBeUndefined();
+    expect((await accounts.resolveApprover(second))?.handle).toBe("acme");
+    const tampered = `${second.slice(0, -1)}${second.endsWith("A") ? "B" : "A"}`;
+    expect(await accounts.resolveApprover(tampered)).toBeUndefined();
+
+    const { key } = await accounts.createKey("acme");
+    expect(await accounts.resolveApprover(key)).toBeUndefined();
+    expect(await accounts.resolve(second)).toBeUndefined();
+    const stored = await db.query("SELECT * FROM accounts");
+    expect(JSON.stringify(stored.rows)).not.toContain(second);
+    await expect(accounts.createApprovalSecret("nobody")).rejects.toThrow(
+      /Unknown account/,
+    );
+  });
+
   it("serves MCP over HTTP to authenticated accounts only, isolated per account", async () => {
     http = await startHttpMcpServer({
       host: "127.0.0.1",
       port: 0,
       authenticate: (apiKey) => accounts.resolve(apiKey),
+      authenticateApprover: (secret) => accounts.resolveApprover(secret),
       serviceFor,
       log: () => undefined,
     });

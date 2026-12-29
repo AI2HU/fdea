@@ -1,4 +1,10 @@
 import type { Directives, ProjectState } from "../contracts/project.js";
+import {
+  ACCESS_REJECTED,
+  SCHEMA_REJECTED,
+  accessStatus,
+  schemaStatus,
+} from "./approvals.js";
 import { isScopeSelected, priorityClarificationId } from "./opportunity.js";
 import { completenessGaps } from "./validate.js";
 
@@ -33,16 +39,6 @@ export const DEPLOYMENT_CLARIFICATION_ID = "directive:deployment";
 export const SCOPE_CLARIFICATION_ID = "directive:scope";
 export const SCHEMA_CLARIFICATION_ID = "directive:schema";
 export const ACCESS_CLARIFICATION_ID = "directive:access";
-
-export const isSchemaApproved = (state: ProjectState): boolean =>
-  state.model !== undefined &&
-  state.schema_approval !== undefined &&
-  state.schema_approval.model_seq === state.model_seq;
-
-export const isAccessApproved = (state: ProjectState): boolean =>
-  state.model !== undefined &&
-  state.access_approval !== undefined &&
-  state.access_approval.model_seq === state.model_seq;
 
 /** Only the fullstack stack has a database, RBAC, MCP and a deployment target. */
 const usesDatabase = (directives: Directives): boolean =>
@@ -224,29 +220,35 @@ export const deriveClarifications = (state: ProjectState): Clarification[] => {
   if (model === undefined) return result;
 
   if (usesDatabase(state.directives)) {
+    const schema = schemaStatus(state);
     result.push(
       directiveClarification(
         {
           id: SCHEMA_CLARIFICATION_ID,
           kind: "directive_schema",
           question:
-            "Does the database schema correctly represent the process? Call get_database_schema, show the Mermaid ER diagram (schema.summary) to the user, and record their approval with approve_database_schema before generating.",
+            schema === "rejected"
+              ? SCHEMA_REJECTED
+              : "Does the database schema correctly represent the process? Call get_database_schema, show the Mermaid ER diagram (schema.summary) to the user, then call approve_database_schema, which asks the user to approve it.",
           options: ["approved", "rejected"],
         },
-        isSchemaApproved(state) ? "approved" : undefined,
+        schema === "approved" ? "approved" : undefined,
       ),
     );
     if (rbac === true) {
+      const access = accessStatus(state);
       result.push(
         directiveClarification(
           {
             id: ACCESS_CLARIFICATION_ID,
             kind: "directive_access",
             question:
-              "Who can do what? Call get_access_matrix, show the permissions of each role (summary) to the user, ask whether each role should have exactly these permissions, and record their decision with approve_access_matrix before generating.",
+              access === "rejected"
+                ? ACCESS_REJECTED
+                : "Who can do what? Call get_access_matrix, show the permissions of each role (summary) to the user, ask whether each role should have exactly these permissions, then call approve_access_matrix, which asks the user to approve it.",
             options: ["approved", "rejected"],
           },
-          isAccessApproved(state) ? "approved" : undefined,
+          access === "approved" ? "approved" : undefined,
         ),
       );
     }

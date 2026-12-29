@@ -21,7 +21,7 @@ import {
   type SourceInput,
 } from "../ingestion/index.js";
 import { resolveDesign } from "../design/infer.js";
-import { buildAccessMatrixPreview } from "../process/access.js";
+import { buildAccessMatrixPreview, outlineAccess } from "../process/access.js";
 import {
   ACCESS_CLARIFICATION_ID,
   DEPLOYMENT_CLARIFICATION_ID,
@@ -32,8 +32,6 @@ import {
   SCOPE_CLARIFICATION_ID,
   STACK_CLARIFICATION_ID,
   deriveClarifications,
-  isAccessApproved,
-  isSchemaApproved,
   lacksDatabase,
   readinessBlockers,
   updateDirectives,
@@ -41,6 +39,7 @@ import {
 } from "../process/clarifications.js";
 import {
   isScopeSelected,
+  opportunityEvidence,
   opportunityIntegrityIssues,
   priorityAnswerOf,
   rankOpportunities,
@@ -48,15 +47,37 @@ import {
   selectedOpportunity,
 } from "../process/opportunity.js";
 import { mockDataIssues } from "../process/mockData.js";
-import { kebabCase } from "../process/naming.js";
-import { buildDatabaseSchemaPreview } from "../process/schemaPreview.js";
-import { integrityIssues, type EvidenceVerifier } from "../process/validate.js";
+import { kebabCase, singleLine } from "../process/naming.js";
+import {
+  buildDatabaseSchemaPreview,
+  outlineSchema,
+} from "../process/schemaPreview.js";
+import {
+  ACCESS_REJECTED,
+  SCHEMA_REJECTED,
+  accessDigest,
+  accessStatus,
+  schemaDigest,
+  schemaStatus,
+  type ApprovalStatus,
+} from "../process/approvals.js";
+import {
+  evidenceVerifier,
+  unverifiedQuotes,
+  type EvidenceTarget,
+  type EvidenceVerifier,
+  type UnverifiedQuote,
+} from "../process/evidence.js";
+import { integrityIssues, modelEvidence } from "../process/validate.js";
 import type {
   ApplicationGenerator,
+  ApprovalQuestion,
+  ApprovalTool,
   Delivery,
   GenerationInput,
   GenerationJobView,
   ProjectStore,
+  UserChannel,
 } from "./ports.js";
 import {
   buildImplementationPlan,
@@ -97,9 +118,6 @@ type ReadyGeneration = Omit<GenerationInput, "outDir" | "roadmap"> & {
   readonly directives: PlanDirectives;
 };
 
-const normalize = (text: string): string =>
-  text.toLowerCase().replace(/\s+/g, " ").trim();
-
 const mockHint = (state: ProjectState): string =>
   state.directives.fidelity === "prototype" && state.mock_data === undefined
     ? "Derive mock data for every entity from the context of the sources and call submit_mock_data. "
@@ -127,6 +145,37 @@ export interface SourceSummary {
   readonly embedded_images: readonly string[];
   readonly limitations: readonly string[];
 }
+
+/** Accepted evidence about an image, for the user to check against the image. */
+export interface UnverifiedEvidence extends UnverifiedQuote {
+  readonly source_name: string;
+  /** Path (local) or signed URL (cloud) of the image. */
+  readonly image?: string | undefined;
+}
+
+export interface ApprovalOutcome {
+  readonly approved: boolean;
+  readonly model_seq: number;
+  readonly open_clarifications: readonly Clarification[];
+  readonly next: string;
+}
+
+interface ApprovalSpec {
+  readonly clarificationId: string;
+  readonly key: "schema_decision" | "access_decision";
+  readonly whenRejected: string;
+  readonly subject: (state: ProjectState) => Result<
+    Pick<ApprovalQuestion, "question" | "details"> & {
+      readonly digest: string;
+    },
+    FdeaError
+  >;
+}
+
+const unverifiedHint = (evidence: readonly UnverifiedEvidence[]): string =>
+  evidence.length === 0
+    ? ""
+    : "Show the user every item of unverified_evidence with its image: you read it in an image and FDEA cannot check it. Correct and resubmit what they say is wrong. ";
 
 export class FdeaService {
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -452,25 +501,43 @@ export class FdeaService {
 
   private async evidenceVerifier(
     state: ProjectState,
+    sources: readonly SourceMeta[] = state.sources,
   ): Promise<Result<EvidenceVerifier, FdeaError>> {
     const texts = new Map<string, string>();
-    for (const source of state.sources) {
-      if (source.kind === "image") continue;
+    for (const source of sources) {
       const text = await this.deps.store.readSourceText(state.id, source.id);
       if (!text.ok) return text;
-      texts.set(source.id, normalize(text.value));
+      texts.set(source.id, text.value);
     }
     const imageSources = new Set(
-      state.sources
+      sources
         .filter((source) => source.kind === "image")
         .map((source) => source.id),
     );
-    return ok((evidence) => {
-      if (imageSources.has(evidence.source_id)) return "ok";
-      const text = texts.get(evidence.source_id);
-      if (text === undefined) return "missing_source";
-      return text.includes(normalize(evidence.quote)) ? "ok" : "not_found";
-    });
+    return ok(evidenceVerifier(texts, imageSources));
+  }
+
+  private async unverifiedEvidence(
+    state: ProjectState,
+    targets: readonly EvidenceTarget[],
+  ): Promise<Result<UnverifiedEvidence[], FdeaError>> {
+    const images = state.sources.filter((source) => source.kind === "image");
+    // Only evidence about images can be unverified: the other texts stay unread.
+    const verifier = await this.evidenceVerifier(state, images);
+    if (!verifier.ok) return verifier;
+    const found: UnverifiedEvidence[] = [];
+    for (const item of unverifiedQuotes(targets, verifier.value)) {
+      const source = images.find((image) => image.id === item.source_id);
+      if (source === undefined) continue;
+      const summary = await this.summarize(source);
+      if (!summary.ok) return summary;
+      found.push({
+        ...item,
+        source_name: source.name,
+        image: summary.value.media_url ?? summary.value.stored_path,
+      });
+    }
+    return ok(found);
   }
 
   async submitOpportunityMap(input: {
@@ -481,6 +548,7 @@ export class FdeaService {
       {
         summary: Record<string, number>;
         ranking_summary: string;
+        unverified_evidence: UnverifiedEvidence[];
         open_clarifications: Clarification[];
         next: string;
       },
@@ -510,6 +578,11 @@ export class FdeaService {
           issues,
         });
       }
+      const unverified = await this.unverifiedEvidence(
+        state,
+        opportunityEvidence(input.map),
+      );
+      if (!unverified.ok) return unverified;
       const seq = state.seq + 1;
       const next: ProjectState = {
         ...state,
@@ -518,8 +591,8 @@ export class FdeaService {
         opportunity_seq: seq,
         scope_selection: undefined,
         model: undefined,
-        schema_approval: undefined,
-        access_approval: undefined,
+        schema_decision: undefined,
+        access_decision: undefined,
       };
       const ranked = rankOpportunities(next);
       const open = deriveClarifications(next).filter(
@@ -530,9 +603,10 @@ export class FdeaService {
           opportunities: input.map.opportunities.length,
           open_clarifications: open.length,
         },
-        ranking_summary: rankingSummary(ranked),
+        ranking_summary: rankingSummary(ranked, unverified.value),
+        unverified_evidence: unverified.value,
         open_clarifications: open,
-        next: "Ask the user each value:priority clarification, then show ranking_summary / get_opportunity_ranking and call select_opportunity with their choice.",
+        next: `${unverifiedHint(unverified.value)}Ask the user each value:priority clarification, then show ranking_summary / get_opportunity_ranking and call select_opportunity with their choice.`,
       });
     });
   }
@@ -542,6 +616,7 @@ export class FdeaService {
       {
         ranking: ReturnType<typeof rankOpportunities>;
         summary: string;
+        unverified_evidence: UnverifiedEvidence[];
         selected_opportunity_id: string | null;
         open_clarifications: Clarification[];
         next: string;
@@ -559,6 +634,11 @@ export class FdeaService {
           blockers: readinessBlockers(state),
         });
       }
+      const unverified = await this.unverifiedEvidence(
+        state,
+        opportunityEvidence(state.opportunity_map),
+      );
+      if (!unverified.ok) return unverified;
       const ranking = rankOpportunities(state);
       const open = deriveClarifications(state).filter(
         (item) =>
@@ -567,7 +647,8 @@ export class FdeaService {
       );
       return ok({
         ranking,
-        summary: rankingSummary(ranking),
+        summary: rankingSummary(ranking, unverified.value),
+        unverified_evidence: unverified.value,
         selected_opportunity_id: state.scope_selection?.opportunity_id ?? null,
         open_clarifications: open,
         next: isScopeSelected(state)
@@ -643,8 +724,8 @@ export class FdeaService {
           },
         ],
         model: undefined,
-        schema_approval: undefined,
-        access_approval: undefined,
+        schema_decision: undefined,
+        access_decision: undefined,
       };
       const open = deriveClarifications(next).filter(
         (item) => item.status === "open",
@@ -657,20 +738,28 @@ export class FdeaService {
     });
   }
 
-  async getProcessModel(input: {
-    project_id: string;
-  }): Promise<
+  async getProcessModel(input: { project_id: string }): Promise<
     Result<
-      { model: ProcessModel | null; clarifications: Clarification[] },
+      {
+        model: ProcessModel | null;
+        unverified_evidence: UnverifiedEvidence[];
+        clarifications: Clarification[];
+      },
       FdeaError
     >
   > {
-    return this.withProject(input.project_id, async (state) =>
-      ok({
+    return this.withProject(input.project_id, async (state) => {
+      const unverified = await this.unverifiedEvidence(
+        state,
+        state.model === undefined ? [] : modelEvidence(state.model),
+      );
+      if (!unverified.ok) return unverified;
+      return ok({
         model: state.model ?? null,
+        unverified_evidence: unverified.value,
         clarifications: deriveClarifications(state),
-      }),
-    );
+      });
+    });
   }
 
   async submitProcessModel(input: {
@@ -680,6 +769,7 @@ export class FdeaService {
     Result<
       {
         summary: Record<string, number>;
+        unverified_evidence: UnverifiedEvidence[];
         open_clarifications: Clarification[];
         next: string;
       },
@@ -705,6 +795,11 @@ export class FdeaService {
           issues,
         });
       }
+      const unverified = await this.unverifiedEvidence(
+        state,
+        modelEvidence(input.model),
+      );
+      if (!unverified.ok) return unverified;
       const seq = state.seq + 1;
       const next: ProjectState = {
         ...state,
@@ -716,8 +811,8 @@ export class FdeaService {
           mockDataIssues(input.model, state.mock_data).length === 0
             ? state.mock_data
             : undefined,
-        schema_approval: undefined,
-        access_approval: undefined,
+        schema_decision: undefined,
+        access_decision: undefined,
       };
       const open = deriveClarifications(next).filter(
         (item) => item.status === "open",
@@ -735,17 +830,19 @@ export class FdeaService {
           open_clarifications: open.length,
           tables: schema.tables.length,
         },
+        unverified_evidence: unverified.value,
         open_clarifications: open,
         database_schema: schema,
         selected_opportunity_id: selected?.id,
-        next:
+        next: `${unverifiedHint(unverified.value)}${mockHint(next)}${
           open.length === 0
             ? lacksDatabase(next)
-              ? `${mockHint(next)}Check project_status, then generate_application.`
-              : `${mockHint(next)}Show database_schema.summary to the user (Mermaid ER diagram plus table detail), then call approve_database_schema when they confirm.`
+              ? "Check project_status, then generate_application."
+              : "Show database_schema.summary to the user (Mermaid ER diagram plus table detail), then call approve_database_schema, which asks them to approve it."
             : lacksDatabase(next)
-              ? `${mockHint(next)}Ask the user each open clarification.`
-              : `${mockHint(next)}Ask the user each open clarification. For directive:schema, call get_database_schema and show the Mermaid summary before approve_database_schema. For directive:access, call get_access_matrix and show who can do what before approve_access_matrix.`,
+              ? "Ask the user each open clarification."
+              : "Ask the user each open clarification. For directive:schema, call get_database_schema and show the Mermaid summary before approve_database_schema. For directive:access, call get_access_matrix and show who can do what before approve_access_matrix."
+        }`,
       });
     });
   }
@@ -1012,91 +1109,173 @@ export class FdeaService {
         state.model,
         state.directives.rbac,
       );
-      const approved = isSchemaApproved(state);
+      const status = schemaStatus(state);
+      const approved = status === "approved";
       return ok({
         schema,
         model_seq: state.model_seq,
         approved,
         next: approved
-          ? "The schema is already approved for this process model."
-          : "Show schema.summary to the user (includes a Mermaid ER diagram). If they approve, call approve_database_schema with approved=true.",
+          ? "The user already approved this schema."
+          : status === "rejected"
+            ? SCHEMA_REJECTED
+            : "Show schema.summary to the user (includes a Mermaid ER diagram). Then call approve_database_schema, which asks the user to approve it. You cannot approve it for them.",
       });
     });
   }
 
-  async approveDatabaseSchema(input: {
-    project_id: string;
-    approved: boolean;
-  }): Promise<
-    Result<
-      {
-        approved: boolean;
-        model_seq: number;
-        open_clarifications: Clarification[];
-        next: string;
+  private schemaModel(state: ProjectState): Result<ProcessModel, FdeaError> {
+    if (lacksDatabase(state)) {
+      return err({
+        tag: "invalid_input",
+        message:
+          "Database schema approval does not apply to the static stack (no database).",
+      });
+    }
+    if (state.model === undefined) {
+      return err({
+        tag: "not_ready",
+        message: "Submit a process model before approving the database schema.",
+        blockers: readinessBlockers(state),
+      });
+    }
+    return ok(state.model);
+  }
+
+  async approveDatabaseSchema(
+    input: { project_id: string },
+    user: UserChannel,
+  ): Promise<Result<ApprovalOutcome, FdeaError>> {
+    return this.askApproval(input.project_id, "approve_database_schema", user);
+  }
+
+  /** What each approval is about, derived from the project, not the agent. */
+  private readonly approvals: Record<ApprovalTool, ApprovalSpec> = {
+    approve_database_schema: {
+      clarificationId: SCHEMA_CLARIFICATION_ID,
+      key: "schema_decision",
+      whenRejected: SCHEMA_REJECTED,
+      subject: (state) => {
+        const model = this.schemaModel(state);
+        if (!model.ok) return model;
+        const { rbac } = state.directives;
+        return ok({
+          digest: schemaDigest(model.value, rbac),
+          question:
+            "Does this database schema correctly represent the process?",
+          details: outlineSchema(buildDatabaseSchemaPreview(model.value, rbac)),
+        });
       },
-      FdeaError
-    >
+    },
+    approve_access_matrix: {
+      clarificationId: ACCESS_CLARIFICATION_ID,
+      key: "access_decision",
+      whenRejected: ACCESS_REJECTED,
+      subject: (state) => {
+        const model = this.accessModel(state);
+        if (!model.ok) return model;
+        return ok({
+          digest: accessDigest(model.value),
+          question: "Should each role be able to do exactly this?",
+          details: outlineAccess(buildAccessMatrixPreview(model.value)),
+        });
+      },
+    },
+  };
+
+  /** The project is not locked while the user thinks: see decideApproval. */
+  private async askApproval(
+    projectId: string,
+    tool: ApprovalTool,
+    user: UserChannel,
+  ): Promise<Result<ApprovalOutcome, FdeaError>> {
+    const shown = await this.describeApproval(projectId, tool);
+    if (!shown.ok) return shown;
+    const { digest, ...question } = shown.value;
+    const reply = await user.ask(question);
+    if (reply.decision === "unreachable") {
+      return err({
+        tag: "approval_pending",
+        message: `Only the user can approve this, and FDEA cannot ask them from here. ${reply.instead}`,
+      });
+    }
+    if (reply.decision === "unanswered") {
+      return err({
+        tag: "approval_pending",
+        message: `The user did not answer the question. Nothing was recorded. Ask them whether they are ready, then call ${tool} again.${reply.instead === undefined ? "" : ` If they saw no question: ${reply.instead}`}`,
+      });
+    }
+    return this.decideApproval(projectId, tool, digest, reply.decision);
+  }
+
+  /** What to show the user, with the digest their decision will be about. */
+  async describeApproval(
+    projectId: string,
+    tool: ApprovalTool,
+  ): Promise<
+    Result<ApprovalQuestion & { readonly digest: string }, FdeaError>
   > {
-    return this.withProject(input.project_id, async (state) => {
-      if (lacksDatabase(state)) {
+    return this.withProject(projectId, async (state) => {
+      const subject = this.approvals[tool].subject(state);
+      if (!subject.ok) return subject;
+      const { digest, question, details } = subject.value;
+      return ok({
+        tool,
+        project_id: projectId,
+        question: `${singleLine(state.name)}: ${question}`,
+        details,
+        digest,
+      });
+    });
+  }
+
+  /**
+   * Records a decision of the user, never of the agent: no tool exposes it. It
+   * counts only if the project still derives the content they saw.
+   */
+  async decideApproval(
+    projectId: string,
+    tool: ApprovalTool,
+    digest: string,
+    decision: "approved" | "rejected",
+  ): Promise<Result<ApprovalOutcome, FdeaError>> {
+    const approval = this.approvals[tool];
+    return this.withProject(projectId, async (state) => {
+      const current = approval.subject(state);
+      if (!current.ok) return current;
+      if (current.value.digest !== digest) {
         return err({
-          tag: "invalid_input",
-          message:
-            "Database schema approval does not apply to the static stack (no database).",
+          tag: "approval_pending",
+          message: `The project changed while the user was deciding. Nothing was recorded. Call ${tool} again.`,
         });
       }
-      if (state.model === undefined) {
-        return err({
-          tag: "not_ready",
-          message:
-            "Submit a process model before approving the database schema.",
-          blockers: readinessBlockers(state),
-        });
-      }
+      const approved = decision === "approved";
       const seq = state.seq + 1;
-      const next: ProjectState = input.approved
-        ? {
-            ...state,
+      const next: ProjectState = {
+        ...state,
+        seq,
+        [approval.key]: { digest, decision, decided_at: this.timestamp() },
+        answers: [
+          ...state.answers,
+          {
+            clarification_id: approval.clarificationId,
+            answer: decision,
             seq,
-            schema_approval: {
-              model_seq: state.model_seq,
-              approved_at: (this.deps.now?.() ?? new Date()).toISOString(),
-            },
-            answers: [
-              ...state.answers,
-              {
-                clarification_id: SCHEMA_CLARIFICATION_ID,
-                answer: "approved",
-                seq,
-              },
-            ],
-          }
-        : {
-            ...state,
-            seq,
-            schema_approval: undefined,
-            answers: [
-              ...state.answers,
-              {
-                clarification_id: SCHEMA_CLARIFICATION_ID,
-                answer: "rejected",
-                seq,
-              },
-            ],
-          };
+          },
+        ],
+      };
       const open = deriveClarifications(next).filter(
         (item) => item.status === "open",
       );
       return this.commit(next, {
-        approved: input.approved,
+        approved,
         model_seq: state.model_seq,
         open_clarifications: open,
-        next: input.approved
-          ? open.length > 0
+        next: !approved
+          ? approval.whenRejected
+          : open.length > 0
             ? "Ask the user the remaining open clarifications."
-            : "Check project_status, then generate_application."
-          : "Correct the process model from the user's feedback and call submit_process_model.",
+            : "Check project_status, then generate_application.",
       });
     });
   }
@@ -1140,65 +1319,26 @@ export class FdeaService {
     return this.withProject(input.project_id, async (state) => {
       const model = this.accessModel(state);
       if (!model.ok) return model;
-      const approved = isAccessApproved(state);
+      const status = accessStatus(state);
+      const approved = status === "approved";
       return ok({
         access: buildAccessMatrixPreview(model.value),
         model_seq: state.model_seq,
         approved,
         next: approved
-          ? "The access matrix is already approved for this process model."
-          : "Show access.summary to the user and ask, role by role, whether each role should have exactly these permissions. If they confirm, call approve_access_matrix with approved=true; otherwise call it with approved=false and change the step actors in the process model.",
+          ? "The user already approved this access matrix."
+          : status === "rejected"
+            ? ACCESS_REJECTED
+            : "Show access.summary to the user and ask, role by role, whether each role should have exactly these permissions. If they want a change, change the step actors in the process model and resubmit it. Otherwise call approve_access_matrix, which asks the user to approve it. You cannot approve it for them.",
       });
     });
   }
 
-  async approveAccessMatrix(input: {
-    project_id: string;
-    approved: boolean;
-  }): Promise<
-    Result<
-      {
-        approved: boolean;
-        model_seq: number;
-        open_clarifications: Clarification[];
-        next: string;
-      },
-      FdeaError
-    >
-  > {
-    return this.withProject(input.project_id, async (state) => {
-      const model = this.accessModel(state);
-      if (!model.ok) return model;
-      const seq = state.seq + 1;
-      const next: ProjectState = {
-        ...state,
-        seq,
-        access_approval: input.approved
-          ? { model_seq: state.model_seq, approved_at: this.timestamp() }
-          : undefined,
-        answers: [
-          ...state.answers,
-          {
-            clarification_id: ACCESS_CLARIFICATION_ID,
-            answer: input.approved ? "approved" : "rejected",
-            seq,
-          },
-        ],
-      };
-      const open = deriveClarifications(next).filter(
-        (item) => item.status === "open",
-      );
-      return this.commit(next, {
-        approved: input.approved,
-        model_seq: state.model_seq,
-        open_clarifications: open,
-        next: input.approved
-          ? open.length > 0
-            ? "Ask the user the remaining open clarifications."
-            : "Check project_status, then generate_application."
-          : "Change which actors perform each step to match who the user says can do what, then call submit_process_model.",
-      });
-    });
+  async approveAccessMatrix(
+    input: { project_id: string },
+    user: UserChannel,
+  ): Promise<Result<ApprovalOutcome, FdeaError>> {
+    return this.askApproval(input.project_id, "approve_access_matrix", user);
   }
 
   async projectStatus(input: { project_id: string }): Promise<
@@ -1215,8 +1355,8 @@ export class FdeaService {
         selected_opportunity_id: string | null;
         model: { actors: number; entities: number; steps: number } | null;
         mock_data: { entities: number; rows: number } | null;
-        schema_approved: boolean;
-        access_approved: boolean;
+        schema_approval: ApprovalStatus;
+        access_approval: ApprovalStatus;
         clarifications: { open: number; answered: number };
         design: DesignSpec["kind"];
         ready: boolean;
@@ -1267,8 +1407,8 @@ export class FdeaService {
                   0,
                 ),
               },
-        schema_approved: isSchemaApproved(state),
-        access_approved: isAccessApproved(state),
+        schema_approval: schemaStatus(state),
+        access_approval: accessStatus(state),
         clarifications: {
           open: clarifications.filter((item) => item.status === "open").length,
           answered: clarifications.filter((item) => item.status === "answered")

@@ -56,6 +56,15 @@ CREATE UNIQUE INDEX generation_jobs_running_account_idx
   ON generation_jobs (account_id) WHERE status = 'running';
 `,
   },
+  {
+    id: "0002_approval_secrets",
+    sql: `
+ALTER TABLE accounts
+  ADD COLUMN approval_prefix text UNIQUE,
+  ADD COLUMN approval_hash text,
+  ADD CHECK ((approval_prefix IS NULL) = (approval_hash IS NULL));
+`,
+  },
 ];
 
 const MIGRATION_LOCK = 4_242_001;

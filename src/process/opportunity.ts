@@ -4,7 +4,12 @@ import type {
   OpportunitySignals,
 } from "../contracts/opportunityMap.js";
 import type { ProjectState } from "../contracts/project.js";
-import type { EvidenceVerifier } from "./validate.js";
+import {
+  evidenceIssues,
+  type EvidenceTarget,
+  type EvidenceVerifier,
+  type UnverifiedQuote,
+} from "./evidence.js";
 
 const duplicates = (values: readonly string[]): string[] => {
   const seen = new Set<string>();
@@ -15,6 +20,12 @@ const duplicates = (values: readonly string[]): string[] => {
   }
   return [...repeated];
 };
+
+export const opportunityEvidence = (map: OpportunityMap): EvidenceTarget[] =>
+  map.opportunities.map((opportunity): EvidenceTarget => [
+    `opportunity ${opportunity.id}`,
+    opportunity.evidence,
+  ]);
 
 export const opportunityIntegrityIssues = (
   map: OpportunityMap,
@@ -45,17 +56,9 @@ export const opportunityIntegrityIssues = (
         issues.push(`${at}: enables cannot include itself`);
       }
     }
-    for (const item of opportunity.evidence) {
-      const outcome = verify(item);
-      if (outcome === "missing_source") {
-        issues.push(`${at}: evidence cites unknown source ${item.source_id}`);
-      } else if (outcome === "not_found") {
-        issues.push(
-          `${at}: quote not found in source ${item.source_id}: "${item.quote.slice(0, 60)}"`,
-        );
-      }
-    }
   }
+  for (const [subject, evidence] of opportunityEvidence(map))
+    issues.push(...evidenceIssues(subject, evidence, verify));
   return issues;
 };
 
@@ -173,6 +176,7 @@ export const rankOpportunities = (state: ProjectState): RankedOpportunity[] => {
 
 export const rankingSummary = (
   ranked: readonly RankedOpportunity[],
+  unverified: ReadonlyArray<UnverifiedQuote & { readonly source_name: string }>,
 ): string => {
   if (ranked.length === 0) return "No opportunities submitted.";
   const lines = [
@@ -191,6 +195,18 @@ export const rankingSummary = (
     lines.push(`   Build: ${item.opportunity.software_hypothesis}`);
     lines.push(`   Factors: ${item.factors.join("; ")}`);
     lines.push("");
+  }
+  if (unverified.length > 0) {
+    lines.push(
+      "## To check in the images",
+      "",
+      "The agent read this in images. FDEA cannot verify it: please confirm it is right.",
+      "",
+      ...unverified.map(
+        (item) =>
+          `- ${item.source_name}: "${item.quote}" (${item.supports.join(", ")})`,
+      ),
+    );
   }
   return lines.join("\n").trimEnd();
 };

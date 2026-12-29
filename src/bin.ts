@@ -1,5 +1,6 @@
 import { runCli } from "./cli.js";
 import { createProductionService } from "./composition.js";
+import { terminalUser } from "./terminalUser.js";
 
 export const main = async (args: readonly string[]): Promise<number> => {
   if (args.length === 1 && (args[0] === "mcp" || args[0] === "--mcp")) {
@@ -15,5 +16,6 @@ export const main = async (args: readonly string[]): Promise<number> => {
       stderr: (text) => void process.stderr.write(text),
     },
     cwd: process.cwd(),
+    user: terminalUser(),
   });
 };

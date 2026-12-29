@@ -139,25 +139,11 @@ export const TOOL_INPUTS = {
   get_database_schema: {
     project_id: projectId,
   },
-  approve_database_schema: {
-    project_id: projectId,
-    approved: z
-      .boolean()
-      .describe(
-        "true when the user confirms the schema. false rejects it so the process model must be corrected and resubmitted.",
-      ),
-  },
+  approve_database_schema: { project_id: projectId },
   get_access_matrix: {
     project_id: projectId,
   },
-  approve_access_matrix: {
-    project_id: projectId,
-    approved: z
-      .boolean()
-      .describe(
-        "true when the user confirms who can do what. false rejects it so the process model (step actors) must be corrected and resubmitted.",
-      ),
-  },
+  approve_access_matrix: { project_id: projectId },
   generate_application: { project_id: projectId },
   project_status: { project_id: projectId },
   get_implementation_plan: { project_id: projectId },

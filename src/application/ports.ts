@@ -9,6 +9,7 @@ import type {
   UiBacklogItem,
 } from "../contracts/project.js";
 import type { FdeaError, Result } from "../domain/result.js";
+import type { OutlineEntry } from "../process/outline.js";
 
 export interface GenerationInput {
   readonly projectName: string;
@@ -114,3 +115,30 @@ export type Delivery =
       readonly queue: GenerationQueue;
       readonly packager: ArtifactPackager;
     };
+
+/** The tools whose decision belongs to the user. */
+export type ApprovalTool = "approve_database_schema" | "approve_access_matrix";
+
+export interface ApprovalQuestion {
+  readonly tool: ApprovalTool;
+  readonly project_id: string;
+  readonly question: string;
+  /** Exactly what is being approved. */
+  readonly details: readonly OutlineEntry[];
+}
+
+export type UserReply =
+  | { readonly decision: "approved" | "rejected" }
+  /** No answer came. `instead` says how to approve if no question was shown. */
+  | { readonly decision: "unanswered"; readonly instead?: string }
+  /** The adapter cannot reach the user; `instead` says how to approve. */
+  | { readonly decision: "unreachable"; readonly instead: string };
+
+/**
+ * Reaches the person, never the agent. The local MCP server asks through the
+ * client's own dialog (elicitation), the CLI through a terminal. The user of a
+ * cloud server is `unreachable` here: they decide later, on a web page.
+ */
+export interface UserChannel {
+  ask(question: ApprovalQuestion): Promise<UserReply>;
+}

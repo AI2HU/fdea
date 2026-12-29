@@ -103,3 +103,21 @@ export const entityNames = (entity: Entity): EntityNames => {
     pluralLabel: humanize(plural),
   };
 };
+
+/**
+ * A name with the id behind it when they differ. The agent chooses the name, so
+ * a "Supplier" that is really a purchase request has to say so.
+ */
+export const nameWithId = (name: string, id: string, shown = id): string => {
+  const plain = singleLine(name);
+  const key = (text: string): string =>
+    text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  return key(plain) === key(id) ? plain : `${plain} [${shown}]`;
+};
+
+/** Names come from the agent: they must not forge lines of a dialog. */
+export const singleLine = (text: string): string =>
+  text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();

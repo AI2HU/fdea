@@ -77,7 +77,8 @@ export type AccountCommand =
   | { readonly kind: "create"; readonly handle: string }
   | { readonly kind: "list" }
   | { readonly kind: "key-create"; readonly handle: string }
-  | { readonly kind: "key-revoke"; readonly prefix: string };
+  | { readonly kind: "key-revoke"; readonly prefix: string }
+  | { readonly kind: "approval-secret"; readonly handle: string };
 
 export const runAccountCommand = (
   command: AccountCommand,
@@ -105,6 +106,14 @@ export const runAccountCommand = (
       case "key-revoke":
         print(io, { revoked: await accounts.revokeKey(command.prefix) });
         return 0;
+      case "approval-secret": {
+        const created = await accounts.createApprovalSecret(command.handle);
+        print(io, {
+          ...created,
+          note: "Give this secret to the person who approves, never to an agent. Only its hash is kept, it cannot be shown again, and any earlier secret of the account no longer works.",
+        });
+        return 0;
+      }
     }
   });
 
@@ -188,7 +197,9 @@ export const runServe = async (
       host: value.host,
       port: value.port,
       authenticate: (apiKey) => accounts.resolve(apiKey),
+      authenticateApprover: (secret) => accounts.resolveApprover(secret),
       serviceFor,
+      publicUrl: value.publicUrl,
       log,
     });
   } catch (cause) {

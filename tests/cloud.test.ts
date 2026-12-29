@@ -20,9 +20,11 @@ import type {
 import { callTool } from "../src/application/tools.js";
 import {
   apiKeyPrefix,
+  approvalSecretPrefix,
   bearerToken,
-  hashApiKey,
+  hashCredential,
   issueApiKey,
+  issueApprovalSecret,
   matchesHash,
 } from "../src/accounts/keys.js";
 import { readCloudConfig } from "../src/cloud/config.js";
@@ -32,10 +34,7 @@ import { zipDirectory } from "../src/cloud/ZipPackager.js";
 import { ok } from "../src/domain/result.js";
 import { isPublicAddress } from "../src/ingestion/publicAddress.js";
 import { DiskProjectStore } from "../src/store/DiskProjectStore.js";
-import { PROCESS_TEXT, purchaseModel } from "./fixtures.js";
-
-const PNG_1X1 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+import { PNG_1X1, PROCESS_TEXT, purchaseModel } from "./fixtures.js";
 
 let home: string;
 let generated: GenerationInput[];
@@ -205,6 +204,34 @@ describe("cloud delivery", () => {
     expect(source).not.toHaveProperty("stored_path");
   });
 
+  it("links unverified evidence to a signed URL of its image", async () => {
+    const project = await call("create_project", {
+      name: "Brand",
+      skip_pain: true,
+    });
+    const projectId = project["project_id"] as string;
+    const image = await call("ingest_source", {
+      project_id: projectId,
+      inline: { name: "form.png", base64: PNG_1X1, media_type: "image/png" },
+    });
+    const evidence = [
+      { source_id: image["id"], quote: "A stamp reads approved" },
+    ];
+    const result = await call("submit_process_model", {
+      project_id: projectId,
+      model: {
+        title: "Purchases",
+        summary: "Clerks buy.",
+        actors: [{ id: "clerk", name: "Clerk", evidence }],
+        entities: [],
+        steps: [],
+        unknowns: [],
+      },
+    });
+    const [item] = result["unverified_evidence"] as Record<string, unknown>[];
+    expect(item?.["image"]).toMatch(/^https:\/\/signed\.test\//);
+  });
+
   it("queues generation, runs the job into a workdir and records the artifact", async () => {
     const projectId = await readyProject();
 
@@ -339,13 +366,21 @@ describe("cloud delivery", () => {
 describe("API keys", () => {
   it("issues keys that resolve by prefix and verify by hash", () => {
     const issued = issueApiKey();
-    expect(issued.key).toMatch(/^fdea_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$/);
-    expect(apiKeyPrefix(issued.key)).toBe(issued.prefix);
-    expect(issued.hash).toBe(hashApiKey(issued.key));
-    expect(matchesHash(issued.key, issued.hash)).toBe(true);
-    const tampered = `${issued.key.slice(0, -1)}${issued.key.endsWith("A") ? "B" : "A"}`;
+    expect(issued.value).toMatch(/^fdea_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$/);
+    expect(apiKeyPrefix(issued.value)).toBe(issued.prefix);
+    expect(issued.hash).toBe(hashCredential(issued.value));
+    expect(matchesHash(issued.value, issued.hash)).toBe(true);
+    const tampered = `${issued.value.slice(0, -1)}${issued.value.endsWith("A") ? "B" : "A"}`;
     expect(matchesHash(tampered, issued.hash)).toBe(false);
     expect(apiKeyPrefix("fdea_nothex!_secret")).toBeUndefined();
+  });
+
+  it("tells approval secrets from keys", () => {
+    const issued = issueApprovalSecret();
+    expect(approvalSecretPrefix(issued.value)).toBe(issued.prefix);
+    expect(matchesHash(issued.value, issued.hash)).toBe(true);
+    expect(apiKeyPrefix(issued.value)).toBeUndefined();
+    expect(approvalSecretPrefix(issueApiKey().value)).toBeUndefined();
   });
 
   it("reads bearer tokens", () => {
@@ -381,7 +416,30 @@ describe("cloud configuration", () => {
       expect(config.value.port).toBe(9000);
       expect(config.value.signedUrlSeconds).toBe(3600);
       expect(config.value.s3.endpoint).toBeUndefined();
+      expect(config.value.publicUrl).toBeUndefined();
     }
+  });
+
+  it("takes the public URL of the approval page", () => {
+    const publicUrl = (value: string) => {
+      const config = readCloudConfig({ ...base, FDEA_PUBLIC_URL: value });
+      return config.ok ? config.value.publicUrl : config.issues.join();
+    };
+    expect(publicUrl("https://example.com/fdea/")).toBe(
+      "https://example.com/fdea",
+    );
+    expect(publicUrl("")).toBeUndefined();
+    for (const wrong of [
+      "https://example.com/mcp",
+      "https://example.com/mcp/",
+      "https://example.com/?a=1",
+      "https://example.com/#top",
+      "https://me:pw@example.com",
+    ]) {
+      expect(publicUrl(wrong), wrong).toContain("base address");
+    }
+    expect(publicUrl("example.com")).toContain("FDEA_PUBLIC_URL");
+    expect(publicUrl("javascript:alert(1)")).toContain("FDEA_PUBLIC_URL");
   });
 });
 

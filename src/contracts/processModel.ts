@@ -13,7 +13,7 @@ export const EvidenceSchema = z.object({
     .string()
     .min(1)
     .describe(
-      "Verbatim excerpt of the source that supports this element. For image sources, a short observation of what the image shows.",
+      "Verbatim excerpt of the source that supports this element: one continuous passage, copied in whole words. For image sources, the text in the image, or a short observation of what it shows: FDEA cannot verify an observation and lists it for the user to check.",
     ),
 });
 

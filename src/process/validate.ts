@@ -1,15 +1,10 @@
-import type {
-  Entity,
-  Evidence,
-  ProcessModel,
-} from "../contracts/processModel.js";
-import { entityNames, pascalCase } from "./naming.js";
-
-export type QuoteLookup = "ok" | "missing_source" | "not_found";
-
-export interface EvidenceVerifier {
-  (evidence: Evidence): QuoteLookup;
-}
+import type { Entity, ProcessModel } from "../contracts/processModel.js";
+import {
+  evidenceIssues,
+  type EvidenceTarget,
+  type EvidenceVerifier,
+} from "./evidence.js";
+import { entityNames, pascalCase, singleLine } from "./naming.js";
 
 export const RESERVED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "id",
@@ -215,19 +210,19 @@ const stepIssues = (model: ProcessModel): string[] => {
   return issues;
 };
 
-const evidenceTargets = (model: ProcessModel): Array<[string, Evidence[]]> => [
-  ...model.actors.map((actor): [string, Evidence[]] => [
+export const modelEvidence = (model: ProcessModel): EvidenceTarget[] => [
+  ...model.actors.map((actor): EvidenceTarget => [
     `actor ${actor.id}`,
     actor.evidence,
   ]),
-  ...model.entities.flatMap((entity): Array<[string, Evidence[]]> => [
+  ...model.entities.flatMap((entity): EvidenceTarget[] => [
     [`entity ${entity.id}`, entity.evidence],
-    ...entity.fields.map((field): [string, Evidence[]] => [
+    ...entity.fields.map((field): EvidenceTarget => [
       `entity ${entity.id}.${field.name}`,
       field.evidence,
     ]),
   ]),
-  ...model.steps.map((step): [string, Evidence[]] => [
+  ...model.steps.map((step): EvidenceTarget => [
     `step ${step.id}`,
     step.evidence,
   ]),
@@ -244,6 +239,17 @@ export const integrityIssues = (
   for (const id of duplicates(model.entities.map((entity) => entity.id))) {
     issues.push(`duplicate entity ${id}`);
   }
+  // Names are what the user reads when approving who can do what.
+  for (const [kind, named] of [
+    ["actors", model.actors],
+    ["entities", model.entities],
+  ] as const) {
+    for (const name of duplicates(
+      named.map((item) => singleLine(item.name).toLowerCase()),
+    )) {
+      issues.push(`${kind} share the name "${name}"; give each its own name`);
+    }
+  }
   for (const id of duplicates(model.steps.map((step) => step.id))) {
     issues.push(`duplicate step ${id}`);
   }
@@ -259,19 +265,8 @@ export const integrityIssues = (
   for (const entity of model.entities)
     issues.push(...entityIssues(entity, entityIds));
   issues.push(...stepIssues(model));
-  for (const [subject, evidence] of evidenceTargets(model)) {
-    for (const item of evidence) {
-      const outcome = verify(item);
-      if (outcome === "missing_source") {
-        issues.push(
-          `${subject}: evidence cites unknown source ${item.source_id}`,
-        );
-      } else if (outcome === "not_found") {
-        issues.push(
-          `${subject}: quote not found in source ${item.source_id}: "${item.quote.slice(0, 60)}"`,
-        );
-      }
-    }
+  for (const [subject, evidence] of modelEvidence(model)) {
+    issues.push(...evidenceIssues(subject, evidence, verify));
   }
   return issues;
 };

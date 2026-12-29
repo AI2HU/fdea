@@ -23,6 +23,8 @@ export type FdeaError =
       readonly message: string;
       readonly blockers: readonly string[];
     }
+  /** Only the user can approve, and they have not. */
+  | { readonly tag: "approval_pending"; readonly message: string }
   | { readonly tag: "output_not_empty"; readonly message: string }
   | { readonly tag: "toolchain_unsupported"; readonly message: string }
   | {

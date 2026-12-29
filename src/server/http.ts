@@ -9,6 +9,12 @@ import type { FdeaService } from "../application/FdeaService.js";
 import { bearerToken } from "../accounts/keys.js";
 import { messageOf } from "../domain/result.js";
 import { createServer } from "./createServer.js";
+import {
+  approvalPageChannel,
+  createApprovalPages,
+  isApprovalPath,
+} from "./approvalPage.js";
+import { BodyTooLarge, readBody } from "./body.js";
 
 export const MCP_PATH = "/mcp";
 
@@ -27,7 +33,13 @@ export interface HttpMcpOptions {
   readonly authenticate: (
     apiKey: string,
   ) => Promise<AuthenticatedAccount | undefined>;
+  /** The account whose user holds this approval secret. */
+  readonly authenticateApprover: (
+    secret: string,
+  ) => Promise<AuthenticatedAccount | undefined>;
   readonly serviceFor: (accountId: string) => FdeaService;
+  /** Base of the links given to users; by default, as the client connected. */
+  readonly publicUrl?: string | undefined;
   readonly log: (message: string) => void;
 }
 
@@ -52,27 +64,45 @@ const rpcError = (code: number, message: string) => ({
   id: null,
 });
 
-class BodyTooLarge extends Error {}
+/** An address other machines reach without encryption. */
+const isExposed = (baseUrl: string): boolean => {
+  if (!URL.canParse(baseUrl)) return false;
+  const { protocol, hostname } = new URL(baseUrl);
+  return (
+    protocol === "http:" &&
+    !/^(?:localhost|.*\.localhost|127\.[\d.]+|\[::1\])$/.test(hostname)
+  );
+};
 
-const readJson = async (req: IncomingMessage): Promise<unknown> => {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buffer = chunk as Buffer;
-    size += buffer.byteLength;
-    if (size > MAX_BODY_BYTES) throw new BodyTooLarge();
-    chunks.push(buffer);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+/** Where the client reached this server, unless the operator says otherwise. */
+const baseUrlOf = (req: IncomingMessage): string => {
+  // A chain of proxies lists the protocol the client used first.
+  const forwarded = /^https\b/i.test(String(req.headers["x-forwarded-proto"]));
+  return `${forwarded ? "https" : "http"}://${req.headers.host ?? "localhost"}`;
 };
 
 /**
  * Streamable HTTP MCP endpoint for the cloud server. Stateless: every request
- * is authenticated with its API key and served by that account's service.
+ * is authenticated with its API key and served by that account's service. It
+ * never asks for an approval through the client, which cannot prove that a
+ * person answered: users approve on a page of this server.
  */
 export const startHttpMcpServer = async (
   options: HttpMcpOptions,
 ): Promise<RunningHttpServer> => {
+  const approvalPages = createApprovalPages(options);
+  let warned = false;
+  /** Base of the links to the approval page, where users type their secret. */
+  const linkBaseOf = (req: IncomingMessage): string => {
+    const base = options.publicUrl ?? baseUrlOf(req);
+    if (!warned && isExposed(base)) {
+      warned = true;
+      options.log(
+        `Approval links start with ${base}: approval secrets would travel unencrypted. Set FDEA_PUBLIC_URL to the HTTPS address of this server.`,
+      );
+    }
+    return base;
+  };
   const handle = async (
     req: IncomingMessage,
     res: ServerResponse,
@@ -80,6 +110,10 @@ export const startHttpMcpServer = async (
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (path === "/healthz") {
       sendJson(res, 200, { status: "ok" });
+      return;
+    }
+    if (isApprovalPath(path)) {
+      await approvalPages(req, res, path);
       return;
     }
     if (path !== MCP_PATH) {
@@ -119,7 +153,7 @@ export const startHttpMcpServer = async (
 
     let body: unknown;
     try {
-      body = await readJson(req);
+      body = JSON.parse(await readBody(req, MAX_BODY_BYTES));
     } catch (cause) {
       if (cause instanceof BodyTooLarge) {
         sendJson(res, 413, rpcError(-32600, "The request body is too large."));
@@ -129,7 +163,8 @@ export const startHttpMcpServer = async (
       return;
     }
 
-    const server = createServer(options.serviceFor(account.id));
+    const user = approvalPageChannel(() => linkBaseOf(req));
+    const server = createServer(options.serviceFor(account.id), () => user);
     // No session id generator: stateless, one transport per request.
     const transport = new StreamableHTTPServerTransport({
       enableJsonResponse: true,

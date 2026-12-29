@@ -6,6 +6,8 @@ export interface CloudConfig {
   readonly s3: S3Config;
   readonly host: string;
   readonly port: number;
+  /** Where users reach this server, without a trailing slash. */
+  readonly publicUrl: string | undefined;
   readonly signedUrlSeconds: number;
   readonly generateConcurrency: number;
   /** Parent of ephemeral generation workspaces (defaults to the OS temp dir). */
@@ -29,6 +31,16 @@ const integer = (fallback: number, min: number, max: number) =>
     )
     .pipe(z.number().int().min(min).max(max));
 
+/** Paths are appended to it. */
+const isBaseUrl = (value: string): boolean => {
+  const { pathname, username, password } = new URL(value);
+  return (
+    !/[?#]/.test(value) &&
+    username + password === "" &&
+    !pathname.endsWith("/mcp")
+  );
+};
+
 const CloudEnv = z.object({
   DATABASE_URL: present,
   S3_ACCESS_KEY_ID: present,
@@ -38,6 +50,13 @@ const CloudEnv = z.object({
   S3_ENDPOINT: optional.pipe(z.string().url().optional()),
   FDEA_HOST: optional,
   FDEA_PORT: integer(8787, 1, 65_535),
+  FDEA_PUBLIC_URL: optional
+    .pipe(z.url({ protocol: /^https?$/ }).optional())
+    .transform((value) => value?.replace(/\/+$/, ""))
+    .refine((value) => value === undefined || isBaseUrl(value), {
+      message:
+        "give the base address of the server, without /mcp, a query, a fragment or credentials",
+    }),
   FDEA_SIGNED_URL_SECONDS: integer(3600, 60, 7 * 24 * 3600),
   FDEA_GENERATE_CONCURRENCY: integer(2, 1, 32),
   FDEA_WORK_DIR: optional,
@@ -89,6 +108,7 @@ export const readCloudConfig = (
       },
       host: overrides.host ?? value.FDEA_HOST ?? "127.0.0.1",
       port: overrides.port ?? value.FDEA_PORT,
+      publicUrl: value.FDEA_PUBLIC_URL,
       signedUrlSeconds: value.FDEA_SIGNED_URL_SECONDS,
       generateConcurrency: value.FDEA_GENERATE_CONCURRENCY,
       workRoot: value.FDEA_WORK_DIR,

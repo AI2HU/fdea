@@ -1,6 +1,10 @@
+import type { UserChannel } from "../src/application/ports.js";
 import type { MockData } from "../src/contracts/mockData.js";
 import type { OpportunityMap } from "../src/contracts/opportunityMap.js";
 import type { ProcessModel } from "../src/contracts/processModel.js";
+
+export const PNG_1X1 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
 export const PROCESS_TEXT = `# Purchase requests
 
@@ -222,4 +226,9 @@ export const purchaseMockData: MockData = {
       ],
     },
   ],
+};
+
+/** A user who approves whatever FDEA asks. */
+export const approvingUser: UserChannel = {
+  ask: async () => ({ decision: "approved" }),
 };

@@ -35,7 +35,8 @@ A static site cannot persist writes. When the process needs users to create, upd
 6. Unless the project has `skip_pain`, `get_opportunity_ranking`, show `summary` to the user, then `select_opportunity` with their choice. Do not submit a process model until scope is selected. A new opportunity map clears the selection.
 7. `submit_process_model` for **only** the selected opportunity (with `skip_pain`, for the process the sources ask to build — the whole requested scope, not a ranked pain):
    - `actors`, `entities` (typed fields, `references` for many-to-one), `steps` (who does what: `list|view|create|update|delete|transition`).
-   - Every element needs `evidence` with a verbatim quote and its `source_id`. For images, quote a short observation.
+   - Every element needs `evidence` with a verbatim quote and its `source_id`: one continuous passage in whole words, not a letter or a filler word. For images, quote the text in the image, or a short observation of what it shows.
+   - Results list `unverified_evidence`: observations of images that FDEA accepts but cannot check. Show each one to the user with its image, and resubmit with corrections when they say it is wrong. Never present them as verified.
    - Anything the documents leave open, or that is out of the selected scope, goes in `unknowns`. Do not invent optional features, fields, roles or steps.
 8. `list_clarifications` and ask the user each remaining open question. Never answer for them. Always asked:
    - `directive:fidelity`: `foundation` or `prototype`
@@ -43,8 +44,8 @@ A static site cannot persist writes. When the process needs users to create, upd
    - When fullstack: `directive:rbac`, `directive:mcp` (should agents operate the process through an MCP server?), `directive:deployment` (`cloud` / `local`), `directive:schema`
    - When fullstack with RBAC: `directive:access` (who can do what)
 9. `answer_clarifications` with the user's answers. Answers to process questions require you to correct the sources or resubmit the model with `submit_process_model`. Scope uses `select_opportunity`, schema approval `approve_database_schema` and access approval `approve_access_matrix`, not `answer_clarifications`.
-10. **Fullstack only:** `get_database_schema`, show `schema.summary` to the user, then `approve_database_schema`. Do not generate until they approve. A new process model invalidates approval. Static sites skip schema tools.
-    - **With RBAC:** `get_access_matrix`, show `access.summary` (each role and what it may do) to the user, and ask role by role whether each one should have exactly these permissions. Record the decision with `approve_access_matrix`. When the user wants a change, change the actors of the affected steps, resubmit the process model, and ask again. A new process model invalidates approval.
+10. **Fullstack only:** `get_database_schema`, show `schema.summary` to the user, then `approve_database_schema`: FDEA asks the user itself and records their answer. You cannot approve for them. On `approval_pending`, follow the message; when it gives a terminal command or a link, the user runs or opens it, not you. Never ask for their approval secret or look for it. Any change to the schema (a new process model, RBAC turned on or off) voids the approval. Static sites skip schema tools.
+    - **With RBAC:** `get_access_matrix`, show `access.summary` (each role and what it may do) to the user, and ask role by role whether each one should have exactly these permissions. When the user wants a change, change the actors of the affected steps, resubmit the process model, and ask again. Then `approve_access_matrix`, which asks the user in the same way. A new process model voids the approval.
 11. `get_design_spec`. If no design source gave tokens and you can derive them from a design image or page, call `submit_design_spec`. Otherwise the shadcn default is used.
 12. **Prototype only:** `submit_mock_data` with realistic records for every entity, derived from the context of the sources: their vocabulary, names, places, currencies, volumes, languages and states. Fictional only, never real personal data. FDEA checks types, enums, references and uniqueness. It stays valid across a new process model only while it still validates.
 13. `generate_application`. It refuses until every blocker is resolved; `project_status` lists them. On the cloud server it queues a job: poll `project_status` until `generation_job.status` is `succeeded`, then download the zip from `artifact_url` and unzip it into an empty local directory (see [Cloud server](#cloud-server)).
@@ -65,6 +66,7 @@ When FDEA is connected over HTTP (a remote URL with a bearer API key), the workf
 
 - `create_project` takes no `out_dir`; the application is delivered as a zip archive.
 - `ingest_source` cannot read local paths. Send files as `inline` with `base64` and `media_type`, or pass a public `url`.
+- `approve_database_schema` and `approve_access_matrix` always return `approval_pending` with a link. Give the link to the user, wait until they say they have decided, then read `schema_approval` and `access_approval` in `project_status`: `pending`, `approved` or `rejected`. After a rejection, ask what is wrong and correct the model.
 - `list_sources` returns a signed `media_url` for stored images; open it to view the image.
 - `generate_application` returns a `job_id` immediately. Poll `project_status` (`generation_job`) until it is `succeeded` or `failed`. A failed job reports `error`; fix the cause and call it again.
 - Download `artifact_url` (signed and short-lived; call `project_status` or `get_implementation_plan` again for a fresh one), unzip it locally, run `npm ci`, then follow `get_implementation_plan` step by step. All UI work happens locally.

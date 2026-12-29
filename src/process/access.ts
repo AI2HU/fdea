@@ -4,7 +4,8 @@ import type {
   ProcessModel,
   Step,
 } from "../contracts/processModel.js";
-import { humanize } from "./naming.js";
+import { entityNames, humanize, nameWithId, singleLine } from "./naming.js";
+import type { OutlineEntry } from "./outline.js";
 
 export type CrudKind = "list" | "view" | "create" | "update" | "delete";
 
@@ -75,9 +76,18 @@ export interface AccessMatrixPreview {
   readonly notes: readonly string[];
 }
 
+/** What the step really does, whatever it is called. */
+const describeTransition = ({ transition }: Operation): string =>
+  transition === undefined
+    ? ""
+    : `: ${transition.field} ${(transition.from ?? ["any"]).map(singleLine).join(" or ")} -> ${singleLine(transition.to)}`;
+
 const describePermissions = (model: ProcessModel): AccessPermission[] => {
   const entityName = new Map(
-    model.entities.map((entity) => [entity.id, entity.name]),
+    model.entities.map((entity) => [
+      entity.id,
+      nameWithId(entity.name, entity.id, entityNames(entity).table),
+    ]),
   );
   const described = new Map<string, { label: string; steps: Set<string> }>();
   for (const step of model.steps) {
@@ -87,7 +97,7 @@ const describePermissions = (model: ProcessModel): AccessPermission[] => {
         entityName.get(operation.entity_id) ?? humanize(operation.entity_id);
       const label =
         operation.kind === "transition"
-          ? `${step.name} (${entity})`
+          ? `${singleLine(step.name)} (${entity})${describeTransition(operation)}`
           : `${humanize(operation.kind)} ${entity}`;
       const entry = described.get(slug) ?? { label, steps: new Set<string>() };
       entry.steps.add(step.name);
@@ -140,6 +150,20 @@ ${roleBlocks.join("\n\n")}${matrix}
 
 ### Notes
 ${notes.map((note) => `- ${note}`).join("\n")}`;
+};
+
+/** What the user approves: each role with what it may do. */
+export const outlineAccess = (preview: AccessMatrixPreview): OutlineEntry[] => {
+  const labelOf = new Map(
+    preview.permissions.map((permission) => [
+      permission.slug,
+      permission.label,
+    ]),
+  );
+  return preview.roles.map((role) => ({
+    name: nameWithId(role.name, role.id),
+    items: role.permissions.map((slug) => labelOf.get(slug) ?? slug),
+  }));
 };
 
 export const buildAccessMatrixPreview = (

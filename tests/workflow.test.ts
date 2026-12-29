@@ -11,6 +11,8 @@ import { callTool } from "../src/application/tools.js";
 import { ok } from "../src/domain/result.js";
 import { DiskProjectStore } from "../src/store/DiskProjectStore.js";
 import {
+  approvingUser,
+  PNG_1X1,
   PROCESS_TEXT,
   purchaseMockData,
   purchaseModel,
@@ -20,6 +22,7 @@ import {
 let home: string;
 let generated: GenerationInput[];
 let service: FdeaService;
+let ocrText: string;
 
 const generator: ApplicationGenerator = {
   generate: async (input) => {
@@ -52,7 +55,7 @@ const generator: ApplicationGenerator = {
 };
 
 const call = async (name: Parameters<typeof callTool>[1], input: unknown) => {
-  const result = await callTool(service, name, input);
+  const result = await callTool(service, name, input, approvingUser);
   if (!result.ok) throw new Error(`${name}: ${JSON.stringify(result.error)}`);
   return result.value as Record<string, unknown>;
 };
@@ -61,7 +64,7 @@ const failure = async (
   name: Parameters<typeof callTool>[1],
   input: unknown,
 ) => {
-  const result = await callTool(service, name, input);
+  const result = await callTool(service, name, input, approvingUser);
   if (result.ok) throw new Error(`${name} unexpectedly succeeded`);
   return result.error;
 };
@@ -69,10 +72,11 @@ const failure = async (
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "fdea-test-"));
   generated = [];
+  ocrText = "";
   service = new FdeaService({
     store: new DiskProjectStore(home),
     ocr: {
-      recognize: async () => ({ text: "", confidence: 0, limitation: "stub" }),
+      recognize: async () => ({ text: ocrText }),
     },
     generator,
   });
@@ -195,7 +199,6 @@ describe("clarification gate", () => {
 
     await call("approve_database_schema", {
       project_id: projectId,
-      approved: true,
     });
     const accessBlocked = await failure("generate_application", {
       project_id: projectId,
@@ -234,7 +237,6 @@ describe("clarification gate", () => {
 
     await call("approve_access_matrix", {
       project_id: projectId,
-      approved: true,
     });
     await call("generate_application", { project_id: projectId });
 
@@ -269,10 +271,9 @@ describe("clarification gate", () => {
     });
     await call("approve_access_matrix", {
       project_id: projectId,
-      approved: true,
     });
     const approved = await call("project_status", { project_id: projectId });
-    expect(approved["access_approved"]).toBe(true);
+    expect(approved["access_approval"]).toBe("approved");
 
     const model = purchaseModel(sourceId);
     const raise = model.steps.find((step) => step.id === "raise_request");
@@ -281,7 +282,7 @@ describe("clarification gate", () => {
     await call("submit_process_model", { project_id: projectId, model });
 
     const status = await call("project_status", { project_id: projectId });
-    expect(status["access_approved"]).toBe(false);
+    expect(status["access_approval"]).toBe("pending");
     const matrix = await call("get_access_matrix", { project_id: projectId });
     const roles = (
       matrix["access"] as {
@@ -325,7 +326,6 @@ describe("clarification gate", () => {
 
     await call("approve_database_schema", {
       project_id: projectId,
-      approved: true,
     });
     await call("generate_application", { project_id: projectId });
     expect(generated[0]).toMatchObject({ rbac: false, mcp: false });
@@ -436,6 +436,112 @@ describe("clarification gate", () => {
     if (error.tag !== "invalid_process_model")
       throw new Error(`unexpected ${error.tag}`);
     expect(error.issues.join(" ")).toContain("quote not found");
+  });
+
+  it("rejects trivial quotes in opportunities and in the model", async () => {
+    const { projectId, sourceId } = await startProject();
+    const map = purchaseOpportunityMap(sourceId);
+    map.opportunities[0]!.evidence = [{ source_id: sourceId, quote: "e" }];
+    const mapError = await failure("submit_opportunity_map", {
+      project_id: projectId,
+      map,
+    });
+    if (mapError.tag !== "invalid_opportunity_map")
+      throw new Error(`unexpected ${mapError.tag}`);
+    expect(mapError.issues.join(" ")).toContain("supports nothing");
+
+    await selectPurchaseScope(projectId, sourceId);
+    const model = purchaseModel(sourceId);
+    model.actors[0]!.evidence = [{ source_id: sourceId, quote: "the" }];
+    const modelError = await failure("submit_process_model", {
+      project_id: projectId,
+      model,
+    });
+    if (modelError.tag !== "invalid_process_model")
+      throw new Error(`unexpected ${modelError.tag}`);
+    expect(modelError.issues.join(" ")).toContain("supports nothing");
+  });
+
+  it("accepts observations of images and lists them for the user", async () => {
+    const { projectId, sourceId } = await startProject();
+    ocrText = "Purchase form";
+    const image = await call("ingest_source", {
+      project_id: projectId,
+      inline: { name: "form.png", base64: PNG_1X1, media_type: "image/png" },
+    });
+    const observed = {
+      source_id: image["id"] as string,
+      quote: "A stamp reads approved",
+    };
+    const recognized = {
+      source_id: observed.source_id,
+      quote: "Purchase form",
+    };
+    const listed = {
+      ...observed,
+      source_name: "form.png",
+      image: image["stored_path"],
+    };
+
+    const map = purchaseOpportunityMap(sourceId);
+    map.opportunities[0]!.evidence.push(observed, recognized);
+    const submitted = await call("submit_opportunity_map", {
+      project_id: projectId,
+      map,
+    });
+    const inMap = [
+      { ...listed, supports: ["opportunity digitize_purchase_requests"] },
+    ];
+    expect(submitted["unverified_evidence"]).toEqual(inMap);
+    expect(submitted["next"]).toContain("Show the user every item");
+    const line =
+      '- form.png: "A stamp reads approved" (opportunity digitize_purchase_requests)';
+    expect(submitted["ranking_summary"]).toContain(line);
+
+    await call("answer_clarifications", {
+      project_id: projectId,
+      answers: map.opportunities.map((item) => ({
+        id: `value:priority:${item.id}`,
+        answer: "high",
+      })),
+    });
+    const ranking = await call("get_opportunity_ranking", {
+      project_id: projectId,
+    });
+    expect(ranking["unverified_evidence"]).toEqual(inMap);
+    expect(ranking["summary"]).toContain(line);
+    await call("select_opportunity", {
+      project_id: projectId,
+      opportunity_id: "digitize_purchase_requests",
+    });
+
+    const model = purchaseModel(sourceId);
+    model.actors[0]!.evidence = [observed];
+    model.steps[0]!.evidence.push(observed, recognized);
+    const result = await call("submit_process_model", {
+      project_id: projectId,
+      model,
+    });
+    const inModel = [
+      { ...listed, supports: ["actor employee", "step raise_request"] },
+    ];
+    expect(result["unverified_evidence"]).toEqual(inModel);
+    expect(result["next"]).toContain("Show the user every item");
+    const stored = await call("get_process_model", { project_id: projectId });
+    expect(stored["unverified_evidence"]).toEqual(inModel);
+  });
+
+  it("lists nothing to check when every quote is verified", async () => {
+    const { projectId, sourceId } = await startProject();
+    const empty = await call("get_process_model", { project_id: projectId });
+    expect(empty["unverified_evidence"]).toEqual([]);
+    const submitted = await call("submit_opportunity_map", {
+      project_id: projectId,
+      map: purchaseOpportunityMap(sourceId),
+    });
+    expect(submitted["unverified_evidence"]).toEqual([]);
+    expect(submitted["next"]).not.toContain("unverified_evidence");
+    expect(submitted["ranking_summary"]).not.toContain("To check");
   });
 
   it("derives clarifications from process gaps instead of guessing", async () => {

@@ -41,7 +41,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, ToolDescription> = {
     cli: "submit-opportunities",
     readOnly: false,
     description:
-      "Submit the valuable pains and software opportunities found in the documents, each with verbatim evidence. Do not invent ROI. Returns open priority clarifications and a ranking preview.",
+      "Submit the valuable pains and software opportunities found in the documents, each with verbatim evidence. Do not invent ROI. Returns open priority clarifications, a ranking preview and unverified_evidence: accepted observations of images that FDEA cannot check. Show them to the user.",
   },
   get_opportunity_ranking: {
     title: "Get opportunity ranking",
@@ -62,14 +62,14 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, ToolDescription> = {
     cli: "model",
     readOnly: true,
     description:
-      "Return the submitted process model and the clarifications derived from it.",
+      "Return the submitted process model, the clarifications derived from it and unverified_evidence, the observations of images that the user has to check.",
   },
   submit_process_model: {
     title: "Submit the process model",
     cli: "submit-model",
     readOnly: false,
     description:
-      "Submit the process for the selected opportunity: actors, entities with typed fields, and steps with the operations each actor performs. Every element needs verbatim evidence from a source. Anything the sources do not settle or that is out of scope belongs in unknowns. Refuses until an opportunity is selected, unless the project was created with skip_pain — then the model is what the sources ask to build.",
+      "Submit the process for the selected opportunity: actors, entities with typed fields, and steps with the operations each actor performs. Every element needs verbatim evidence from a source. Returns unverified_evidence: accepted observations of images that FDEA cannot check. Show them to the user. Anything the sources do not settle or that is out of scope belongs in unknowns. Refuses until an opportunity is selected, unless the project was created with skip_pain — then the model is what the sources ask to build.",
   },
   submit_mock_data: {
     title: "Submit the mock data",
@@ -125,21 +125,21 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, ToolDescription> = {
     cli: "approve-schema",
     readOnly: false,
     description:
-      "Fullstack stack only. Record whether the user approved the database schema for the current process model. Required before generate_application on the fullstack stack. Does not apply to the static stack. A new process model invalidates a previous approval.",
+      "Fullstack stack only. Ask the user to approve the database schema: FDEA shows them the schema and records their own answer, so call it after showing get_database_schema. You cannot approve on their behalf; when FDEA cannot ask them from here, the error says how the user approves instead. If the call times out, check project_status before calling again: the user may have decided since. Required before generate_application on the fullstack stack. Any change to the schema (a new process model, turning RBAC on or off) voids the approval.",
   },
   get_access_matrix: {
     title: "Get the access matrix",
     cli: "access",
     readOnly: true,
     description:
-      "Fullstack stack with RBAC only. Return who can do what: one role per process actor and the permissions it is granted by the steps it performs, with a markdown summary. Show summary to the user and ask whether each role should have exactly these permissions, then record their decision with approve_access_matrix. To change a grant, change the step actors in the process model and resubmit it.",
+      "Fullstack stack with RBAC only. Return who can do what: one role per process actor and the permissions it is granted by the steps it performs, with a markdown summary. Show summary to the user and ask whether each role should have exactly these permissions, then call approve_access_matrix, which asks them to approve it. To change a grant, change the step actors in the process model and resubmit it.",
   },
   approve_access_matrix: {
     title: "Approve the access matrix",
     cli: "approve-access",
     readOnly: false,
     description:
-      "Fullstack stack with RBAC only. Record whether the user approved the role permissions for the current process model. Required before generate_application when RBAC is on. A new process model invalidates a previous approval.",
+      "Fullstack stack with RBAC only. Ask the user to approve who can do what: FDEA shows them the permissions of each role and records their own answer, so call it after showing get_access_matrix. You cannot approve on their behalf; when FDEA cannot ask them from here, the error says how the user approves instead. If the call times out, check project_status before calling again: the user may have decided since. Required before generate_application when RBAC is on. A new process model voids the approval.",
   },
   generate_application: {
     title: "Generate the application",

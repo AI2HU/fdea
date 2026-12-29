@@ -41,6 +41,7 @@
     "account:list": "node scripts/fdea.mjs account list",
     "account:key-create": "node scripts/fdea.mjs account key-create",
     "account:key-revoke": "node scripts/fdea.mjs account key-revoke",
+    "account:approval-secret": "node scripts/fdea.mjs account approval-secret",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint",
     "format": "oxfmt .",

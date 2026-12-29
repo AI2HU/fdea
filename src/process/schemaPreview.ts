@@ -1,5 +1,6 @@
 import type { Field, ProcessModel } from "../contracts/processModel.js";
-import { entityNames } from "./naming.js";
+import { entityNames, singleLine } from "./naming.js";
+import type { OutlineEntry } from "./outline.js";
 
 export type SqlType =
   | "integer"
@@ -315,6 +316,38 @@ ${preview.mermaid}
 \`\`\`
 
 ${blocks.join("\n\n")}${notes}`;
+};
+
+/** What the user approves: each process table with its columns. */
+export const outlineSchema = (
+  preview: DatabaseSchemaPreview,
+): OutlineEntry[] => {
+  const implicit = new Set(["id", "created_at", "updated_at"]);
+  const tables = preview.tables
+    .filter((table) => table.kind === "process")
+    .map((table) => {
+      const columns = table.columns
+        .filter((column) => !implicit.has(column.name))
+        .map((column) => {
+          const details = [
+            ...(column.nullable ? ["optional"] : []),
+            ...(column.unique ? ["unique"] : []),
+            ...(column.enum_values === undefined
+              ? []
+              : [column.enum_values.map(singleLine).join(" | ")]),
+          ];
+          const target =
+            column.references === undefined
+              ? column.sql_type
+              : `-> ${column.references.table}`;
+          return `${column.name} ${target}${details.length === 0 ? "" : ` (${details.join(", ")})`}`;
+        });
+      return { name: table.name, items: columns };
+    });
+  const accounts = preview.tables
+    .filter((table) => table.kind !== "process")
+    .map((table) => table.name);
+  return [...tables, { name: "Accounts", items: [accounts.join(", ")] }];
 };
 
 export const buildDatabaseSchemaPreview = (

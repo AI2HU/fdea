@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { Command, InvalidArgumentError } from "commander";
 import type { FdeaService } from "./application/FdeaService.js";
+import type { UserChannel } from "./application/ports.js";
 import { callTool } from "./application/tools.js";
 import { TOOL_DESCRIPTIONS } from "./contracts/toolDescriptions.js";
 import type { ToolName } from "./contracts/tools.js";
@@ -18,6 +19,8 @@ export interface CliDeps {
   readonly service: () => FdeaService;
   readonly io: CliIo;
   readonly cwd: string;
+  /** Asks the person at the terminal for approvals. */
+  readonly user: UserChannel;
   /** Environment of the cloud commands (serve, db, account). */
   readonly env?: NodeJS.ProcessEnv;
 }
@@ -54,7 +57,7 @@ export const runCli = async (
     input: unknown,
     compact: boolean,
   ): Promise<void> => {
-    const result = await callTool(deps.service(), tool, input);
+    const result = await callTool(deps.service(), tool, input, deps.user);
     if (result.ok) {
       emit(result.value, compact);
     } else {
@@ -323,22 +326,8 @@ export const runCli = async (
     .command(TOOL_DESCRIPTIONS.approve_database_schema.cli)
     .description(describe("approve_database_schema"))
     .argument("<project_id>")
-    .option("--yes", "record that the user approved the schema")
-    .option("--no", "record that the user rejected the schema")
-    .action(
-      async (projectId: string, options: { yes?: boolean; no?: boolean }) => {
-        if (options.yes === true && options.no === true) {
-          throw new InvalidArgumentError("Pass either --yes or --no");
-        }
-        if (options.yes !== true && options.no !== true) {
-          throw new InvalidArgumentError("Pass --yes or --no");
-        }
-        await run(
-          "approve_database_schema",
-          { project_id: projectId, approved: options.yes === true },
-          compact(),
-        );
-      },
+    .action(async (projectId: string) =>
+      run("approve_database_schema", { project_id: projectId }, compact()),
     );
 
   program
@@ -353,22 +342,8 @@ export const runCli = async (
     .command(TOOL_DESCRIPTIONS.approve_access_matrix.cli)
     .description(describe("approve_access_matrix"))
     .argument("<project_id>")
-    .option("--yes", "record that the user approved who can do what")
-    .option("--no", "record that the user rejected the role permissions")
-    .action(
-      async (projectId: string, options: { yes?: boolean; no?: boolean }) => {
-        if (options.yes === true && options.no === true) {
-          throw new InvalidArgumentError("Pass either --yes or --no");
-        }
-        if (options.yes !== true && options.no !== true) {
-          throw new InvalidArgumentError("Pass --yes or --no");
-        }
-        await run(
-          "approve_access_matrix",
-          { project_id: projectId, approved: options.yes === true },
-          compact(),
-        );
-      },
+    .action(async (projectId: string) =>
+      run("approve_access_matrix", { project_id: projectId }, compact()),
     );
 
   program
@@ -427,7 +402,9 @@ export const runCli = async (
 
   const account = program
     .command("account")
-    .description("Cloud accounts and API keys (DATABASE_URL).");
+    .description(
+      "Cloud accounts, API keys and approval secrets (DATABASE_URL).",
+    );
   account
     .command("create")
     .description("Create an account.")
@@ -471,6 +448,21 @@ export const runCli = async (
         await cloud()
       ).runAccountCommand(
         { kind: "key-revoke", prefix: options.prefix },
+        env,
+        deps.io,
+      );
+    });
+  account
+    .command("approval-secret")
+    .description(
+      "Issue the secret that opens the approval page, in place of any earlier one. It is shown once.",
+    )
+    .requiredOption("--handle <handle>", "account handle")
+    .action(async (options: { handle: string }) => {
+      exitCode = await (
+        await cloud()
+      ).runAccountCommand(
+        { kind: "approval-secret", handle: options.handle },
         env,
         deps.io,
       );

@@ -11,12 +11,22 @@ import {
   type Result,
 } from "../domain/result.js";
 import type { FdeaService } from "./FdeaService.js";
+import type { UserChannel } from "./ports.js";
 
 type Handlers = {
   [N in ToolName]: (
     service: FdeaService,
     input: ToolInput<N>,
+    user: UserChannel,
   ) => Promise<Result<unknown, FdeaError>>;
+};
+
+/** An adapter that gives no way to reach the user cannot record approvals. */
+const NO_USER: UserChannel = {
+  ask: async () => ({
+    decision: "unreachable",
+    instead: "Use the FDEA MCP server or the fdea CLI.",
+  }),
 };
 
 const HANDLERS: Handlers = {
@@ -40,10 +50,11 @@ const HANDLERS: Handlers = {
   get_design_spec: (service, input) => service.getDesignSpec(input),
   submit_design_spec: (service, input) => service.submitDesignSpec(input),
   get_database_schema: (service, input) => service.getDatabaseSchema(input),
-  approve_database_schema: (service, input) =>
-    service.approveDatabaseSchema(input),
+  approve_database_schema: (service, input, user) =>
+    service.approveDatabaseSchema(input, user),
   get_access_matrix: (service, input) => service.getAccessMatrix(input),
-  approve_access_matrix: (service, input) => service.approveAccessMatrix(input),
+  approve_access_matrix: (service, input, user) =>
+    service.approveAccessMatrix(input, user),
   generate_application: (service, input) => service.generateApplication(input),
   project_status: (service, input) => service.projectStatus(input),
   get_implementation_plan: (service, input) =>
@@ -54,6 +65,7 @@ export const callTool = async <N extends ToolName>(
   service: FdeaService,
   name: N,
   rawInput: unknown,
+  user: UserChannel = NO_USER,
 ): Promise<Result<unknown, FdeaError>> => {
   const parsed = z.object(TOOL_INPUTS[name]).safeParse(rawInput);
   if (!parsed.success) {
@@ -69,8 +81,9 @@ export const callTool = async <N extends ToolName>(
     const handler = HANDLERS[name] as (
       service: FdeaService,
       input: unknown,
+      user: UserChannel,
     ) => Promise<Result<unknown, FdeaError>>;
-    return await handler(service, parsed.data);
+    return await handler(service, parsed.data, user);
   } catch (cause) {
     return err({
       tag: "storage_failure",

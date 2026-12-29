@@ -167,9 +167,11 @@ export const AnswerRecordSchema = z.object({
   seq: z.number().int(),
 });
 
-export const SchemaApprovalSchema = z.object({
-  model_seq: z.number().int(),
-  approved_at: z.string(),
+/** What the user decided about the schema or access matrix with this digest. */
+export const DecisionSchema = z.object({
+  digest: z.string(),
+  decision: z.enum(["approved", "rejected"]),
+  decided_at: z.string(),
 });
 
 export const ScopeSelectionSchema = z.object({
@@ -196,8 +198,8 @@ export const ProjectStateSchema = z.object({
   model_seq: z.number().int(),
   mock_data: MockDataSchema.optional(),
   answers: z.array(AnswerRecordSchema),
-  schema_approval: SchemaApprovalSchema.optional(),
-  access_approval: SchemaApprovalSchema.optional(),
+  schema_decision: DecisionSchema.optional(),
+  access_decision: DecisionSchema.optional(),
   submitted_design: SubmittedDesignSchema.optional(),
   generation: GenerationResultSchema.optional(),
 });
@@ -216,6 +218,6 @@ export type GenerationResult = z.infer<typeof GenerationResultSchema>;
 export type UiBacklogItem = z.infer<typeof UiBacklogItemSchema>;
 export type GenerationArtifact = z.infer<typeof GenerationArtifactSchema>;
 export type AnswerRecord = z.infer<typeof AnswerRecordSchema>;
-export type SchemaApproval = z.infer<typeof SchemaApprovalSchema>;
+export type Decision = z.infer<typeof DecisionSchema>;
 export type ScopeSelection = z.infer<typeof ScopeSelectionSchema>;
 export type ProjectState = z.infer<typeof ProjectStateSchema>;

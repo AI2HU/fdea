@@ -21,7 +21,7 @@ FDEA is an MCP server and a CLI that share one workflow:
 
 1. **Ingest** URLs, PDF, DOCX, Markdown, HTML, text and images (OCR for images).
 2. **Discover value**: your agent submits an opportunity map of evidenced pains; FDEA ranks them from document signals and your priority answers; you pick the build scope. Pass `skip_pain` on `create_project` (`fdea init --skip-pain`) to skip this and build what the sources ask for.
-3. **Understand** that slice: the agent submits a process model (actors, entities, steps) for the selected opportunity only. Every element carries a verbatim quote from a source, and FDEA verifies it.
+3. **Understand** that slice: the agent submits a process model (actors, entities, steps) for the selected opportunity only. Every element carries a verbatim quote from a source, and FDEA verifies it. What the agent reads in an image cannot be verified, so it is listed for you to check.
 4. **Ask** what the documents do not settle. Always asked: opportunity priorities (unless `skip_pain`), _foundation or prototype?_ and the stack. For the fullstack stack also: RBAC, cloud or local, and schema approval.
 5. **Fullstack only — validate the database schema** derived from the process model with the user before generating.
 6. **Prototype only — mock data**: the agent derives realistic, fictional records for every entity from the context of the sources and submits them; FDEA checks types, enums, references and uniqueness.
@@ -71,18 +71,22 @@ Ask your agent to build software from your documents. The bundled skill (`skills
 | `set_implementation_directives`         | `directives`              | Fidelity, stack, RBAC, cloud or local                                               |
 | `get_design_spec`, `submit_design_spec` | `design`, `submit-design` | Inspect or provide design tokens                                                    |
 | `get_database_schema`                   | `schema`                  | Show the derived DB schema (Mermaid ER + tables) for validation                     |
-| `approve_database_schema`               | `approve-schema`          | Record schema approval (required on the fullstack stack)                            |
+| `approve_database_schema`               | `approve-schema`          | Ask the user to approve the schema (required on the fullstack stack)                |
+| `get_access_matrix`                     | `access`                  | With RBAC: show who can do what                                                     |
+| `approve_access_matrix`                 | `approve-access`          | With RBAC: ask the user to approve who can do what                                  |
 | `generate_application`                  | `generate`                | Generate the application (with mock data for a prototype)                           |
 | `project_status`                        | `status`                  | What still blocks generation                                                        |
 | `get_implementation_plan`               | `plan`                    | Roadmap the agent follows after generation (also shipped as `ROADMAP.md`)           |
 
 Every CLI command prints JSON. Projects live in `~/.fdea` (override with `FDEA_HOME`).
 
+Approvals come from you, not from the agent. The local server shows you the schema or the permissions through your MCP client (elicitation) and records your answer. If the client cannot show the question, run `fdea approve-schema <project_id>` or `fdea approve-access <project_id>` yourself: they ask in the terminal and refuse to run without one. An approval holds only for what you saw; if the schema or the permissions change, FDEA asks again.
+
 ## Cloud server
 
 `fdea serve` runs the same tools as a multi-account MCP server over Streamable HTTP. Models are built remotely; the application is generated in the background and delivered as a zip archive that the agent downloads and finishes locally, guided by `get_implementation_plan` and `ROADMAP.md`. The local `fdea mcp` server is unchanged.
 
-It requires PostgreSQL (accounts, API keys, project state, generation jobs) and an S3 bucket (source text and files, generated archives):
+It requires PostgreSQL (accounts, API keys, approval secrets, project state, generation jobs) and an S3 bucket (source text and files, generated archives):
 
 | Variable                    | Purpose                                                        |
 | --------------------------- | -------------------------------------------------------------- |
@@ -92,6 +96,7 @@ It requires PostgreSQL (accounts, API keys, project state, generation jobs) and 
 | `S3_REGION`, `S3_BUCKET`    | Bucket location (required)                                     |
 | `S3_ENDPOINT`               | S3-compatible endpoint such as MinIO (optional, path-style)    |
 | `FDEA_HOST`, `FDEA_PORT`    | Listen address (default `127.0.0.1:8787`)                      |
+| `FDEA_PUBLIC_URL`           | HTTPS address given to users, without `/mcp`                   |
 | `FDEA_SIGNED_URL_SECONDS`   | Lifetime of signed download URLs (default `3600`)              |
 | `FDEA_GENERATE_CONCURRENCY` | Generations run at once, one per account at a time (default 2) |
 | `FDEA_WORK_DIR`             | Parent of ephemeral generation workspaces (default OS temp)    |
@@ -104,10 +109,15 @@ npm run account:create -- --handle acme
 npm run account:key-create -- --handle acme      # prints fdea_<prefix>_<secret> once
 npm run account:list
 npm run account:key-revoke -- --prefix <prefix>
+npm run account:approval-secret -- --handle acme # prints fdea_approve_<prefix>_<secret> once
 npm run serve -- --host 0.0.0.0 --port 8787      # fdea serve
 ```
 
-The server refuses to start when PostgreSQL is unreachable or not migrated, or when the bucket is not writable. Only a SHA-256 hash of each key is stored. Agents connect with the key as a bearer token:
+The server refuses to start when PostgreSQL is unreachable or not migrated, or when the bucket is not writable. Only a SHA-256 hash of each key and secret is stored.
+
+The API key goes in the configuration of the agent. The approval secret goes to the person who approves, who enters it on the approval page: never put it in an MCP configuration, a repository or a chat with an agent. An account has one approval secret; issuing another replaces it, though a page already open can still be used for up to 15 minutes.
+
+Agents connect with the key as a bearer token:
 
 ```json
 {
@@ -125,6 +135,8 @@ What differs from the local server:
 
 - `create_project` takes no `out_dir`.
 - `ingest_source` accepts `url` or `inline` (base64 for files), not `path`. URLs must resolve to public addresses.
+- Approvals happen on a page of the server, never in the MCP client: a client that holds the API key could answer for you. The agent gives you a link; you open it, enter your approval secret, read the schema or the permissions, and approve or reject. Behind a proxy, set `FDEA_PUBLIC_URL` to the HTTPS address users reach, such as `https://fdea.example.com`: without it, the link uses the address the server sees, which may be wrong or unencrypted, and the server logs a warning when secrets would travel over plain HTTP.
+- An open approval page is tied to the process that served it. Run a single process, or route each browser to the same one; after a restart, enter the secret again.
 - `list_sources` returns signed `media_url`s for stored images instead of `stored_path`.
 - `generate_application` queues a job and returns its `job_id`. `project_status` reports `generation_job` and, once it succeeded, a signed `artifact_url` for the zip (no `node_modules`; run `npm ci`).
 - A job left running by a restart is marked failed; call `generate_application` again.
@@ -143,7 +155,7 @@ Design tokens come from sources ingested with the design role (CSS custom proper
 - State changes in the process become transition actions guarded by the allowed source states; the state field is set by the server, not by free-form edits.
 - Sign-up is closed. Users are created with `node ace user:create`.
 - The generator checks the foundation: a TypeScript check and a production build. Results, `ui_backlog`, and known limitations are returned by `generate_application`.
-- Generation on the fullstack stack is blocked until the user approves the database schema for the current process model.
+- Generation on the fullstack stack is blocked until the user approves the current database schema and, with RBAC, who can do what.
 - A prototype is the same application with mock data only; generation is blocked until valid mock data is submitted.
 
 Known limitations are reported with each generation: process UI is agent-owned, the foundation shell is light-themed, fonts are referenced by name, and PostgreSQL is not exercised during generation.
