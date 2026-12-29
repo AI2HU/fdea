@@ -1,6 +1,21 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg">
+    <img src="docs/media/logo-light.svg" alt="FDEA: an octopus printed in black dots with a red rim light, beside the name FDEA" width="480">
+  </picture>
+</p>
+
 # Forward Deploy Engineering Anything
 
 Give an agent your documentation. FDEA turns it into a tailor-made, production-ready Vue application — [AdonisJS](https://adonisjs.com) fullstack or Astro static — with real data, or as a prototype filled with mock data derived from your documents.
+
+<p align="center">
+  <a href="docs/media/fdea-film.mp4">
+    <img src="docs/media/fdea-film-preview.webp" alt="Preview of the FDEA film: an octopus reads a company's documents and turns them into working software" width="800">
+  </a>
+  <br>
+  <a href="docs/media/fdea-film.mp4">Watch the film with sound (52 s)</a>
+</p>
 
 FDEA is an MCP server and a CLI that share one workflow:
 
