@@ -10,11 +10,11 @@
 Give an agent your documentation. FDEA turns it into a tailor-made, production-ready Vue application — [AdonisJS](https://adonisjs.com) fullstack or Astro static — with real data, or as a prototype filled with mock data derived from your documents.
 
 <p align="center">
-  <a href="docs/media/fdea-film.mp4">
+  <a href="docs/media/fdea-film.mp4?raw=true">
     <img src="docs/media/fdea-film-preview.webp" alt="Preview of the FDEA film: an octopus reads a company's documents and turns them into working software" width="800">
   </a>
   <br>
-  <a href="docs/media/fdea-film.mp4">Watch the film with sound (52 s)</a>
+  <a href="docs/media/fdea-film.mp4?raw=true">Download the film with sound (52 s, 9 MB)</a>
 </p>
 
 FDEA is an MCP server and a CLI that share one workflow:
