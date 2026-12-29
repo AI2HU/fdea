@@ -1,11 +1,11 @@
 import type { Field } from "../../contracts/processModel.js";
 import { camelCase, pascalCase } from "../../process/naming.js";
 import { file, quote, type GeneratedFile } from "../files.js";
+import { attributesExpression, validateExpression } from "./emitHttp.js";
 import { crudPermission, type CrudKind } from "../../process/access.js";
 import {
   attribute,
   createFields,
-  initialValues,
   labelOf,
   relationName,
   updateFields,
@@ -71,31 +71,26 @@ const authorize = (plan: EntityPlan, action: string, rbac: boolean): string =>
     ? `    await bouncer.with(${plan.names.policyClass}).authorize(${quote(action)})\n`
     : "";
 
-const dateConversions = (
-  plan: EntityPlan,
-  mode: "create" | "update",
-): string => {
-  const dates = (
-    mode === "create" ? createFields(plan) : updateFields(plan)
-  ).filter((field) => field.type === "date" || field.type === "datetime");
-  const initials = mode === "create" ? initialValues(plan) : [];
-  if (dates.length === 0 && initials.length === 0) return "args!";
-  const parts = [
-    ...dates.map((field) => {
-      const key = attribute(field);
-      return field.required
-        ? `${key}: DateTime.fromISO(args!.${key})`
-        : `${key}: args!.${key} ? DateTime.fromISO(args!.${key}) : null`;
-    }),
-    ...initials.map(
-      ({ field, value }) => `${attribute(field)}: ${quote(value)}`,
-    ),
-  ];
-  return `{ ...args!, ${parts.join(", ")} }`;
-};
-
 const toolClassName = (parts: string[]): string =>
   `${parts.map((part) => pascalCase(part)).join("")}Tool`;
+
+/**
+ * What a tool reads from its context besides the response. Writes go through
+ * request.validateUsing: the MCP library checks no arguments by itself.
+ */
+const contextOf = (kind: CrudKind): string => {
+  switch (kind) {
+    case "list":
+      return "";
+    case "create":
+      return "request, ";
+    case "update":
+      return "args, request, ";
+    case "view":
+    case "delete":
+      return "args, ";
+  }
+};
 
 const crudTool = (
   plan: EntityPlan,
@@ -108,7 +103,7 @@ const crudTool = (
   const className = toolClassName([plan.entity.id, kind]);
   const needsDateTime =
     (kind === "create" || kind === "update") &&
-    (kind === "create" ? createFields(plan) : updateFields(plan)).some(
+    plan.entity.fields.some(
       (field) => field.type === "date" || field.type === "datetime",
     );
   const preloads = plan.references
@@ -152,7 +147,8 @@ ${schemaProperties(fields)}
       required: ${requiredList(fields)},
     } as Schema
   }`;
-    body = `${authorize(plan, "create", rbac)}    const ${names.singularVar} = await ${names.model}.create(${dateConversions(plan, "create")})
+    body = `${authorize(plan, "create", rbac)}    const payload = ${validateExpression(plan, "create")}
+    const ${names.singularVar} = await ${names.model}.create(${attributesExpression(plan, "create")})
     return toolResult(response, {
       ${names.singularVar}: ${names.transformerClass}.transform(
         await ${names.model}.query()${preloads}.where('id', ${names.singularVar}.id).firstOrFail()
@@ -160,10 +156,6 @@ ${schemaProperties(fields)}
     })`;
   } else if (kind === "update") {
     const fields = updateFields(plan);
-    const mergeExpr = dateConversions(plan, "update").replace(
-      /\bargs\b/g,
-      "payload",
-    );
     schemaBlock = `  schema() {
     return {
       type: 'object',
@@ -175,8 +167,8 @@ ${schemaProperties(fields)}
     } as Schema
   }`;
     body = `${authorize(plan, "update", rbac)}    const ${names.singularVar} = await ${names.model}.findOrFail(args!.id)
-    const { id: _id, ...payload } = args!
-    ${names.singularVar}.merge(${mergeExpr})
+    const payload = ${validateExpression(plan, "update")}
+    ${names.singularVar}.merge(${attributesExpression(plan, "update")})
     await ${names.singularVar}.save()
     return toolResult(response, {
       ${names.singularVar}: ${names.transformerClass}.transform(
@@ -239,8 +231,17 @@ ${
       : []),
     ...(needsDateTime ? [`import { DateTime } from 'luxon'`] : []),
     `import ${names.model} from '#models/${plan.entity.id}'`,
-    `import ${names.transformerClass} from '#transformers/${plan.entity.id}_transformer'`,
+    ...(kind === "delete"
+      ? []
+      : [
+          `import ${names.transformerClass} from '#transformers/${plan.entity.id}_transformer'`,
+        ]),
     `import { toolResult } from '#services/mcp_result'`,
+    ...(kind === "create" || kind === "update"
+      ? [
+          `import { ${kind}${names.model}Validator } from '#validators/${plan.entity.id}'`,
+        ]
+      : []),
     ...(rbac
       ? [
           `import ${names.policyClass} from '#policies/${plan.entity.id}_policy'`,
@@ -257,7 +258,7 @@ ${schemaType}${annotations}export default class ${className} extends Tool${kind 
   title = ${quote(`${kind} ${names.label}`)}
   description = ${quote(`${kind} ${names.pluralLabel.toLowerCase()} through the process API. Requires permission ${crudPermission(plan.entity.id, kind)}.`)}
 
-  async handle({ ${kind === "list" ? "" : "args, "}response${rbac ? ", bouncer" : ""} }: ToolContext${kind === "list" ? "" : "<Schema>"}) {
+  async handle({ ${contextOf(kind)}response${rbac ? ", bouncer" : ""} }: ToolContext${kind === "list" ? "" : "<Schema>"}) {
 ${body}
   }
 ${schemaBlock === "" ? "" : `\n${schemaBlock}`}

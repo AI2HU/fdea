@@ -26,7 +26,11 @@ const dateFields = (plan: EntityPlan): Field[] =>
     (field) => field.type === "date" || field.type === "datetime",
   );
 
-const attributesExpression = (
+/**
+ * The attributes written from a validated payload, shared by the controllers
+ * and the MCP tools. An optional date left out of an update keeps its value.
+ */
+export const attributesExpression = (
   plan: EntityPlan,
   mode: "create" | "update",
 ): string => {
@@ -35,9 +39,11 @@ const attributesExpression = (
   if (dates.length === 0 && initials.length === 0) return "payload";
   const dateParts = dates.map((field) => {
     const key = attribute(field);
-    return field.required
-      ? `${key}: DateTime.fromISO(payload.${key})`
-      : `${key}: payload.${key} ? DateTime.fromISO(payload.${key}) : null`;
+    if (field.required) return `${key}: DateTime.fromISO(payload.${key})`;
+    const converted = `payload.${key} ? DateTime.fromISO(payload.${key}) : null`;
+    return mode === "create"
+      ? `${key}: ${converted}`
+      : `${key}: payload.${key} === undefined ? ${plan.names.singularVar}.${key} : ${converted}`;
   });
   const initialParts = initials.map(
     ({ field, value }) => `${attribute(field)}: ${quote(value)}`,
@@ -62,6 +68,20 @@ const optionsLoaders = (plan: EntityPlan): { loads: string; props: string } => {
     props.push(variable);
   }
   return { loads: loads.join("\n"), props: props.join(", ") };
+};
+
+/** Validates a write with the entity's validator, in a controller or an MCP tool. */
+export const validateExpression = (
+  plan: EntityPlan,
+  mode: "create" | "update",
+): string => {
+  const { model, singularVar } = plan.names;
+  const meta =
+    mode === "update" &&
+    updateFields(plan).some((field) => field.unique === true)
+      ? `, { meta: { id: ${singularVar}.id } }`
+      : "";
+  return `await request.validateUsing(${mode}${model}Validator${meta})`;
 };
 
 const authorize = (
@@ -113,7 +133,7 @@ ${authorize(plan, "create", options)}${loads === "" ? "" : `${loads}\n`}
   }
 
   async store({ request, response, session${options.rbac ? ", bouncer" : ""} }: HttpContext) {
-${authorize(plan, "create", options)}    const payload = await request.validateUsing(create${names.model}Validator)
+${authorize(plan, "create", options)}    const payload = ${validateExpression(plan, "create")}
     ${plan.crud.has("view") ? `const ${names.singularVar} = ` : ""}await ${names.model}.create(${attributesExpression(plan, "create")})
 
     session.flash('success', ${quote(`${names.label} created.`)})
@@ -140,7 +160,7 @@ ${loads === "" ? "" : `${loads}\n`}
 
   async update({ params, request, response, session${options.rbac ? ", bouncer" : ""} }: HttpContext) {
 ${authorize(plan, "update", options)}    const ${names.singularVar} = await ${names.model}.findOrFail(params.id)
-    const payload = await request.validateUsing(update${names.model}Validator${updateFields(plan).some((field) => field.unique === true) ? `, { meta: { id: ${names.singularVar}.id } }` : ""})
+    const payload = ${validateExpression(plan, "update")}
     ${names.singularVar}.merge(${attributesExpression(plan, "update")})
     await ${names.singularVar}.save()
 

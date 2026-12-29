@@ -4,7 +4,7 @@ import type { ProcessModel } from "../src/contracts/processModel.js";
 
 export const PROCESS_TEXT = `# Purchase requests
 
-Employees raise a purchase request with a title, an amount and the supplier. Each request starts in the pending status. Today employees email the buyer a spreadsheet and re-type the same request into three systems every week.
+Employees raise a purchase request with a title, an amount and the supplier. Each request starts in the pending status. Employees may correct a request and add the date it is needed by. Today employees email the buyer a spreadsheet and re-type the same request into three systems every week.
 
 Suppliers are kept in a register with a unique name. The buyer maintains the supplier register. Wrong supplier names cause rejected invoices.
 
@@ -132,6 +132,12 @@ export const purchaseModel = (sourceId: string): ProcessModel => {
             required: true,
             evidence: evidence("Each request starts in the pending status."),
           },
+          {
+            name: "needed_by",
+            type: "date",
+            required: false,
+            evidence: evidence("the date it is needed by"),
+          },
         ],
       },
     ],
@@ -143,6 +149,7 @@ export const purchaseModel = (sourceId: string): ProcessModel => {
         actor_ids: ["employee"],
         operations: [
           { entity_id: "purchase_request", kind: "create" },
+          { entity_id: "purchase_request", kind: "update" },
           { entity_id: "purchase_request", kind: "list" },
           { entity_id: "supplier", kind: "list" },
         ],

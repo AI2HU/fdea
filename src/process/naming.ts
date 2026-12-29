@@ -38,6 +38,29 @@ export const pluralizeId = (id: string): string => {
   return [...parts, pluralizeWord(last)].join("_");
 };
 
+/**
+ * Names an entity's variable or page prop cannot take in generated code:
+ * JavaScript reserved words, the variables and parameters emitted around it,
+ * and the attributes Vue and Inertia keep for themselves.
+ */
+const RESERVED_VARIABLES: ReadonlySet<string> = new Set(
+  `
+  arguments await break case catch class const continue debugger default delete
+  do else enum eval export extends false finally for function if implements
+  import in instanceof interface let new null package private protected public
+  return static super switch this throw true try typeof undefined var void
+  while with yield
+  args auth bouncer inertia params payload request response row rows session
+  collections defineCollection file reference toolResult z
+  errors flash key ref style
+  `
+    .trim()
+    .split(/\s+/),
+);
+
+const variableName = (name: string, fallback: string): string =>
+  RESERVED_VARIABLES.has(name) ? fallback : name;
+
 export interface EntityNames {
   readonly model: string;
   readonly singularVar: string;
@@ -60,10 +83,11 @@ export interface EntityNames {
 export const entityNames = (entity: Entity): EntityNames => {
   const plural = entity.plural_id ?? pluralizeId(entity.id);
   const model = pascalCase(entity.id);
+  const singularVar = camelCase(entity.id);
   return {
     model,
-    singularVar: camelCase(entity.id),
-    pluralVar: camelCase(plural),
+    singularVar: variableName(singularVar, `${singularVar}Record`),
+    pluralVar: variableName(camelCase(plural), `${singularVar}Records`),
     plural,
     table: plural,
     controllerFile: `${plural}_controller`,

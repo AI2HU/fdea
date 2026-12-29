@@ -194,6 +194,78 @@ const checkMcpList = async (
   );
 };
 
+/**
+ * An update tool follows the rules of the form: it ignores a field the server
+ * manages, refuses an invalid value, and keeps an optional field left out.
+ */
+const checkMcpUpdate = async (
+  client: McpClient,
+  entity: EntityPlan,
+  ids: ReadonlyMap<string, number>,
+  rowById: (id: number) => Promise<Record<string, unknown> | undefined>,
+  checks: Checks,
+): Promise<void> => {
+  const id = ids.get(entity.entity.id);
+  if (id === undefined) return;
+  const readRow = () => rowById(id);
+  const name = `${entity.entity.id}_update`;
+  const fields = updateFields(entity);
+  const complete = { id, ...payloadFor(fields, ids) };
+  const filled = await client.callTool(name, complete);
+  checks.expect(
+    `MCP ${name} accepts a valid update`,
+    filled.ok,
+    JSON.stringify(filled.raw).slice(0, 300),
+  );
+
+  for (const { field } of entity.managed) {
+    const key = attribute(field);
+    const before = (await readRow())?.[key];
+    const other = field.enum_values?.find((value) => value !== before);
+    await client.callTool(name, { ...complete, [key]: other });
+    const after = (await readRow())?.[key];
+    checks.expect(
+      `MCP ${name} cannot set ${key}`,
+      before !== undefined && after === before,
+      `${key} went from ${String(before)} to ${String(after)}`,
+    );
+  }
+
+  const optional = fields.filter((field) => !field.required).map(attribute);
+  if (optional.length > 0) {
+    const before = await readRow();
+    const partial = await client.callTool(
+      name,
+      Object.fromEntries(
+        Object.entries(complete).filter(([key]) => !optional.includes(key)),
+      ),
+    );
+    const after = await readRow();
+    checks.expect(
+      `MCP ${name} keeps optional fields left out`,
+      partial.ok &&
+        optional.every(
+          (key) => before?.[key] != null && after?.[key] === before[key],
+        ),
+      `${JSON.stringify(partial.raw).slice(0, 300)}; before ${snapshot(before)}; after ${snapshot(after)}`,
+    );
+  }
+
+  const text = fields.find((field) => field.type === "string");
+  if (text === undefined) return;
+  const before = snapshot(await readRow());
+  const invalid = await client.callTool(name, {
+    ...complete,
+    [attribute(text)]: "x".repeat(300),
+  });
+  const after = snapshot(await readRow());
+  checks.expect(
+    `MCP ${name} refuses an invalid ${attribute(text)}`,
+    !invalid.ok && after === before,
+    `${JSON.stringify(invalid.raw).slice(0, 300)}; row ${before === after ? "unchanged" : "changed"}`,
+  );
+};
+
 export interface FullstackOptions {
   readonly appDir: string;
   readonly combo: Combo;
@@ -635,6 +707,16 @@ export const checkFullstack = async (
           item.crud.has("list"),
         ))
           await checkMcpList(client, user, entity, checks);
+        for (const entity of plan.entities.filter((item) =>
+          can(user, crudPermission(item.entity.id, "update")),
+        ))
+          await checkMcpUpdate(
+            client,
+            entity,
+            ids,
+            (id) => rowById(entity, id),
+            checks,
+          );
       }
     }
   } finally {

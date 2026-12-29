@@ -248,7 +248,8 @@ const validatorRule = (
         return !row
       })`;
   }
-  return field.required ? rule : `${rule}.nullable()`;
+  // An optional field may be null (cleared) or left out (unchanged).
+  return field.required ? rule : `${rule}.nullable().optional()`;
 };
 
 const attributeKey = (field: Field): string => attribute(field);

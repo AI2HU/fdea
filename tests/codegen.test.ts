@@ -1,6 +1,8 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Script } from "node:vm";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GenerationInput } from "../src/application/ports.js";
 import { AdonisGenerator } from "../src/codegen/adonis/AdonisGenerator.js";
@@ -13,9 +15,17 @@ import {
   localEnvFile,
 } from "../src/codegen/adonis/database.js";
 import { emitProject } from "../src/codegen/adonis/emitProject.js";
-import type { CommandResult, CommandRunner } from "../src/codegen/runner.js";
+import { emitSite } from "../src/codegen/astro/emitSite.js";
+import {
+  commandEnvironment,
+  SpawnRunner,
+  type CommandResult,
+  type CommandRunner,
+} from "../src/codegen/runner.js";
 import { atLeast } from "../src/codegen/toolchain.js";
 import { SHADCN_DEFAULT_TOKENS } from "../src/design/infer.js";
+import type { ProcessModel } from "../src/contracts/processModel.js";
+import { integrityIssues } from "../src/process/validate.js";
 import { purchaseModel } from "./fixtures.js";
 
 let root: string;
@@ -203,6 +213,48 @@ describe("emitted application", () => {
       contentsOf(files, "app/mcp/tools/purchase_request_create_tool.ts"),
     ).toContain('bouncer.with(PurchaseRequestPolicy).authorize("create")');
     expect(contentsOf(files, "app/models/user.ts")).toContain("accessTokens");
+  });
+
+  it("validates MCP writes with the validators of the controllers", () => {
+    const create = contentsOf(
+      files,
+      "app/mcp/tools/purchase_request_create_tool.ts",
+    );
+    expect(create).toContain(
+      "const payload = await request.validateUsing(createPurchaseRequestValidator)",
+    );
+    const update = contentsOf(
+      files,
+      "app/mcp/tools/purchase_request_update_tool.ts",
+    );
+    expect(update).toContain(
+      "const payload = await request.validateUsing(updatePurchaseRequestValidator)",
+    );
+    expect(
+      contentsOf(files, "app/mcp/tools/supplier_update_tool.ts"),
+    ).toContain(
+      "request.validateUsing(updateSupplierValidator, { meta: { id: supplier.id } })",
+    );
+    // The arguments themselves never reach a model, apart from the record id.
+    for (const tool of files.filter((file) =>
+      file.path.startsWith("app/mcp/tools/"),
+    )) {
+      expect(tool.contents.replaceAll("args!.id", "")).not.toContain("args!");
+    }
+  });
+
+  it("lets a write leave an optional field out", () => {
+    expect(contentsOf(files, "app/validators/purchase_request.ts")).toMatch(
+      /neededBy: .*\.nullable\(\)\.optional\(\),/,
+    );
+    const kept =
+      "neededBy: payload.neededBy === undefined ? purchaseRequest.neededBy : payload.neededBy ? DateTime.fromISO(payload.neededBy) : null";
+    expect(
+      contentsOf(files, "app/controllers/purchase_requests_controller.ts"),
+    ).toContain(kept);
+    expect(
+      contentsOf(files, "app/mcp/tools/purchase_request_update_tool.ts"),
+    ).toContain(kept);
   });
 
   it("answers MCP tools with plain JSON as text and structured content", () => {
@@ -394,6 +446,212 @@ const dbConfig = defineConfig({
         kitDatabase.replace("env.get('DB_DATABASE')", "'db'"),
       ),
     ).toBeUndefined();
+  });
+});
+
+/** A process on one entity that performs every operation on it. */
+const modelNamed = (
+  entityId: string,
+  stepId = "close_record",
+): ProcessModel => {
+  const evidence = [{ source_id: "src_01", quote: "quote" }];
+  const kinds = ["list", "view", "create", "update", "delete"] as const;
+  return {
+    title: "Records",
+    summary: "Clerks manage records.",
+    actors: [{ id: "clerk", name: "Clerk", evidence }],
+    entities: [
+      {
+        id: entityId,
+        name: "Record",
+        evidence,
+        fields: [
+          {
+            name: "code",
+            type: "string",
+            required: true,
+            unique: true,
+            evidence,
+          },
+          { name: "due_on", type: "date", required: false, evidence },
+          {
+            name: "parent",
+            type: "reference",
+            references: entityId,
+            required: false,
+            evidence,
+          },
+          {
+            name: "status",
+            type: "enum",
+            enum_values: ["open", "closed"],
+            required: true,
+            evidence,
+          },
+        ],
+      },
+    ],
+    steps: [
+      {
+        id: "manage",
+        name: "Manage",
+        description: "Clerks manage records.",
+        actor_ids: ["clerk"],
+        operations: kinds.map((kind) => ({ entity_id: entityId, kind })),
+        evidence,
+      },
+      {
+        id: stepId,
+        name: "Close",
+        description: "Clerks close records.",
+        actor_ids: ["clerk"],
+        operations: [
+          {
+            entity_id: entityId,
+            kind: "transition",
+            transition: { field: "status", from: ["open"], to: "closed" },
+          },
+        ],
+        evidence,
+      },
+    ],
+    unknowns: [],
+  };
+};
+
+/** Compiles a module in strict mode: reserved words and redeclarations throw. */
+const compile = (contents: string): void => {
+  const { outputText } = ts.transpileModule(contents, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      experimentalDecorators: true,
+    },
+  });
+  // The inner block keeps `const exports`, which is valid in a module, valid here.
+  new Script(`"use strict"; (async function () { {${outputText}\n} })`);
+};
+
+describe("names from the process", () => {
+  // Business words that are also JavaScript words, emitted variables or Vue attributes.
+  it.each(
+    "case class return package default import export interface new public yield await request response payload param session_row row file reference collection key style ref".split(
+      " ",
+    ),
+  )("generates valid code for an entity called %s", (entityId) => {
+    const model = modelNamed(entityId);
+    expect(integrityIssues(model, () => "ok")).toEqual([]);
+    const input = inputFor({ model });
+    const sources = [
+      ...emitProject(input),
+      ...emitSite({ ...input, stack: "static" }),
+    ].filter(
+      // The Vite bootstrap files hold no entity code and need a real module.
+      (file) =>
+        file.path.endsWith(".ts") && !file.contents.includes("import.meta"),
+    );
+    for (const source of sources) {
+      expect(() => compile(source.contents), source.path).not.toThrow();
+    }
+  });
+
+  it("keeps the words of the process in tables, routes and permissions", () => {
+    const files = emitProject(inputFor({ model: modelNamed("request") }));
+    expect(contentsOf(files, "start/routes.ts")).toContain('"/requests/:id"');
+    expect(contentsOf(files, "app/policies/request_policy.ts")).toContain(
+      'user.can("request.update")',
+    );
+    // The page prop follows the controller, in the stub and in the contract.
+    expect(
+      contentsOf(files, "app/controllers/requests_controller.ts"),
+    ).toContain("requestRecord: RequestTransformer.transform(requestRecord)");
+    for (const path of ["inertia/pages/requests/show.vue", "UI.md"]) {
+      expect(contentsOf(files, path)).toContain("requestRecord: Data.Request");
+    }
+  });
+
+  it.each(["tool", "date_time", "map", "schema"])(
+    "refuses an entity called %s, whose class generated files already use",
+    (entityId) => {
+      expect(integrityIssues(modelNamed(entityId), () => "ok")).toEqual([
+        expect.stringContaining(
+          `entity ${entityId}: id is reserved by the generated code`,
+        ),
+      ]);
+    },
+  );
+
+  it.each(["list", "view", "delete", "update", "constructor", "before"])(
+    "refuses a transition step called %s, which would share a permission or method",
+    (stepId) => {
+      expect(integrityIssues(modelNamed("ticket", stepId), () => "ok")).toEqual(
+        [
+          `step ${stepId}: id ${stepId} is reserved for a transition step; rename the step`,
+        ],
+      );
+    },
+  );
+});
+
+describe("MCP tool imports", () => {
+  // Generated applications typecheck with noUnusedLocals.
+  it.each([true, false])("are all used with rbac %s", (rbac) => {
+    const tools = emitProject(
+      inputFor({ model: modelNamed("expense"), rbac }),
+    ).filter((file) => file.path.startsWith("app/mcp/tools/"));
+    expect(tools.map((file) => file.path)).toContain(
+      "app/mcp/tools/expense_delete_tool.ts",
+    );
+    const unused = tools.flatMap(({ path, contents }) =>
+      [...contents.matchAll(/^import (?:type )?(.+) from .+$/gm)]
+        .flatMap(([, names = ""]) => names.match(/\w+/g) ?? [])
+        .filter(
+          (name) =>
+            (contents.match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length < 2,
+        )
+        .map((name) => `${path}: ${name}`),
+    );
+    expect(unused).toEqual([]);
+  });
+});
+
+describe("command environment", () => {
+  it("passes what npm needs and no credentials", () => {
+    const passed = {
+      PATH: "/usr/bin",
+      HOME: "/home/fdea",
+      LC_ALL: "C.UTF-8",
+      https_proxy: "http://proxy:3128",
+      npm_config_registry: "https://registry.example.com",
+    };
+    expect(
+      commandEnvironment({
+        ...passed,
+        DATABASE_URL: "postgres://user:pass@db/fdea",
+        S3_ACCESS_KEY_ID: "id",
+        S3_SECRET_ACCESS_KEY: "secret",
+        AWS_SECRET_ACCESS_KEY: "secret",
+        NPM_TOKEN: "secret",
+        "npm_config_//registry.example.com/:_authToken": "secret",
+        ANYTHING_ELSE: "value",
+      }),
+    ).toEqual({ ...passed, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" });
+  });
+
+  it("is what a generation command receives", async () => {
+    process.env["FDEA_TEST_SECRET"] = "leaked";
+    try {
+      const result = await new SpawnRunner().run(
+        process.execPath,
+        ["-e", "console.log(JSON.stringify(process.env))"],
+        { cwd: root, timeoutMs: 10_000 },
+      );
+      expect(result.code).toBe(0);
+      expect(result.output).toContain('"PATH"');
+      expect(result.output).not.toContain("leaked");
+    } finally {
+      delete process.env["FDEA_TEST_SECRET"];
+    }
   });
 });
 

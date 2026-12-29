@@ -3,7 +3,7 @@ import type {
   Evidence,
   ProcessModel,
 } from "../contracts/processModel.js";
-import { entityNames } from "./naming.js";
+import { entityNames, pascalCase } from "./naming.js";
 
 export type QuoteLookup = "ok" | "missing_source" | "not_found";
 
@@ -25,12 +25,32 @@ export const RESERVED_ENTITY_IDS: ReadonlySet<string> = new Set([
   "new_account",
 ]);
 
+/** Classes and types that generated files use next to an entity's model class. */
+const RESERVED_MODEL_NAMES: ReadonlySet<string> = new Set([
+  "BasePolicy",
+  "BaseSchema",
+  "BaseSeeder",
+  "BaseTransformer",
+  "BelongsTo",
+  "DateTime",
+  "Error",
+  "HttpContext",
+  "Map",
+  "Object",
+  "Promise",
+  "Schema",
+  "String",
+  "Tool",
+  "ToolContext",
+]);
+
 const RESERVED_TABLES: ReadonlySet<string> = new Set([
   "users",
   "roles",
   "permissions",
   "permission_role",
   "sessions",
+  "auth_access_tokens",
   "adonis_schema",
   "adonis_schema_versions",
 ]);
@@ -41,7 +61,18 @@ const RESERVED_ROUTE_PATHS: ReadonlySet<string> = new Set([
   "dashboard",
 ]);
 
-const CRUD_ROUTE_NAMES: ReadonlySet<string> = new Set([
+/**
+ * Step ids a transition cannot take. It names a route, a permission and a
+ * policy method, which must differ from those of the other operations and from
+ * the methods every policy class has.
+ */
+const RESERVED_TRANSITION_IDS: ReadonlySet<string> = new Set([
+  "list",
+  "view",
+  "delete",
+  "constructor",
+  "before",
+  "after",
   "index",
   "show",
   "create",
@@ -69,6 +100,12 @@ const entityIssues = (
   const at = `entity ${entity.id}`;
   if (RESERVED_ENTITY_IDS.has(entity.id)) {
     issues.push(`${at}: id is reserved by the application's authentication`);
+  }
+  const className = pascalCase(entity.id);
+  if (RESERVED_MODEL_NAMES.has(className)) {
+    issues.push(
+      `${at}: id is reserved by the generated code (class ${className}); use a more specific id and keep the name`,
+    );
   }
   const names = entityNames(entity);
   if (RESERVED_TABLES.has(names.table)) {
@@ -143,7 +180,7 @@ const stepIssues = (model: ProcessModel): string[] => {
         continue;
       }
       transitionEntities.push(entity.id);
-      if (CRUD_ROUTE_NAMES.has(step.id)) {
+      if (RESERVED_TRANSITION_IDS.has(step.id)) {
         issues.push(
           `${at}: id ${step.id} is reserved for a transition step; rename the step`,
         );
