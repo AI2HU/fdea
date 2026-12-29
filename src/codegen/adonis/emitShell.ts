@@ -630,10 +630,10 @@ watch(
 )
 
 watch(
-  () => page.props.flash,
+  () => page.flash,
   (flash) => {
-    if (flash?.error) toast.error(flash.error, { id: 'flash' })
-    if (flash?.success) toast.success(flash.success, { id: 'flash' })
+    if (flash.error) toast.error(flash.error, { id: 'flash' })
+    if (flash.success) toast.success(flash.success, { id: 'flash' })
   },
   { immediate: true, deep: true }
 )
@@ -771,7 +771,7 @@ const layoutFile = (title: string, plan: GenerationPlan): string => {
 import { computed } from 'vue'
 import { Form, Link } from '@adonisjs/inertia/vue'
 import { usePage } from '@inertiajs/vue3'
-import { LogOut } from 'lucide-vue-next'
+import { LogOut } from '@lucide/vue'
 import { urlFor } from '~/client'
 import Button from '~/components/ui/button.vue'
 import FlashToasts from '~/components/flash_toasts.vue'

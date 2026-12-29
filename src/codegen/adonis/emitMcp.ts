@@ -123,7 +123,7 @@ const crudTool = (
     annotations = "@isReadOnly()\n";
     schemaBlock = "";
     body = `${authorize(plan, "list", rbac)}    const rows = await ${names.model}.query()${preloads}.orderBy('id', 'desc')
-    return response.structured({
+    return toolResult(response, {
       ${names.pluralVar}: ${names.transformerClass}.transform(rows),
     })`;
   } else if (kind === "view") {
@@ -138,7 +138,7 @@ const crudTool = (
     } as Schema
   }`;
     body = `${authorize(plan, "view", rbac)}    const ${names.singularVar} = await ${names.model}.query()${preloads}.where('id', args!.id).firstOrFail()
-    return response.structured({
+    return toolResult(response, {
       ${names.singularVar}: ${names.transformerClass}.transform(${names.singularVar}),
     })`;
   } else if (kind === "create") {
@@ -153,7 +153,7 @@ ${schemaProperties(fields)}
     } as Schema
   }`;
     body = `${authorize(plan, "create", rbac)}    const ${names.singularVar} = await ${names.model}.create(${dateConversions(plan, "create")})
-    return response.structured({
+    return toolResult(response, {
       ${names.singularVar}: ${names.transformerClass}.transform(
         await ${names.model}.query()${preloads}.where('id', ${names.singularVar}.id).firstOrFail()
       ),
@@ -178,7 +178,7 @@ ${schemaProperties(fields)}
     const { id: _id, ...payload } = args!
     ${names.singularVar}.merge(${mergeExpr})
     await ${names.singularVar}.save()
-    return response.structured({
+    return toolResult(response, {
       ${names.singularVar}: ${names.transformerClass}.transform(
         await ${names.model}.query()${preloads}.where('id', ${names.singularVar}.id).firstOrFail()
       ),
@@ -196,7 +196,7 @@ ${schemaProperties(fields)}
   }`;
     body = `${authorize(plan, "delete", rbac)}    const ${names.singularVar} = await ${names.model}.findOrFail(args!.id)
     await ${names.singularVar}.delete()
-    return response.structured({ deleted: true, id: args!.id })`;
+    return toolResult(response, { deleted: true, id: args!.id })`;
   }
 
   const schemaType =
@@ -240,6 +240,7 @@ ${
     ...(needsDateTime ? [`import { DateTime } from 'luxon'`] : []),
     `import ${names.model} from '#models/${plan.entity.id}'`,
     `import ${names.transformerClass} from '#transformers/${plan.entity.id}_transformer'`,
+    `import { toolResult } from '#services/mcp_result'`,
     ...(rbac
       ? [
           `import ${names.policyClass} from '#policies/${plan.entity.id}_policy'`,
@@ -284,6 +285,7 @@ import type { BaseSchema } from '@jrmc/adonis-mcp/types/method'
 import { Tool } from '@jrmc/adonis-mcp'
 import ${names.model} from '#models/${plan.entity.id}'
 import ${names.transformerClass} from '#transformers/${plan.entity.id}_transformer'
+import { toolResult } from '#services/mcp_result'
 ${rbac ? `import ${names.policyClass} from '#policies/${plan.entity.id}_policy'\n` : ""}
 type Schema = BaseSchema<{
   id: { type: 'integer' }
@@ -298,7 +300,7 @@ export default class ${className} extends Tool<Schema> {
 ${authorize(plan, transition.stepId, rbac)}    const ${names.singularVar} = await ${names.model}.findOrFail(args!.id)
 ${guard}    ${names.singularVar}.${field} = ${quote(transition.to)}
     await ${names.singularVar}.save()
-    return response.structured({
+    return toolResult(response, {
       ${names.singularVar}: ${names.transformerClass}.transform(${names.singularVar}),
     })
   }
@@ -322,6 +324,7 @@ const whoamiTool = (rbac: boolean): GeneratedFile =>
     `import type { ToolContext } from '@jrmc/adonis-mcp/types/context'
 import { Tool } from '@jrmc/adonis-mcp'
 import { isReadOnly } from '@jrmc/adonis-mcp/tool_annotations'
+import { toolResult } from '#services/mcp_result'
 
 @isReadOnly()
 export default class WhoamiTool extends Tool {
@@ -332,7 +335,7 @@ export default class WhoamiTool extends Tool {
   async handle({ auth, response }: ToolContext) {
     const user = auth.user
     if (!user) return response.error('Not authenticated')
-    return response.structured({
+    return toolResult(response, {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
@@ -360,6 +363,7 @@ const listToolsCatalog = (plan: GenerationPlan): GeneratedFile => {
     `import type { ToolContext } from '@jrmc/adonis-mcp/types/context'
 import { Tool } from '@jrmc/adonis-mcp'
 import { isReadOnly } from '@jrmc/adonis-mcp/tool_annotations'
+import { toolResult } from '#services/mcp_result'
 
 const catalog = ${JSON.stringify(tools, null, 2)} as const
 
@@ -373,13 +377,53 @@ export default class ListAllowedToolsTool extends Tool {
     const user = auth.user
     if (!user) return response.error('Not authenticated')
     const granted = new Set(await user.permissionSlugs())
-    return response.structured({
+    return toolResult(response, {
       tools: catalog.filter((tool) => granted.has(tool.permission)),
     })
   }
 }`,
   );
 };
+
+/**
+ * Tools answer with the plain JSON the Inertia pages receive: transformers are
+ * resolved, then sent both as structured content and as JSON text, because
+ * the MCP library leaves `content` empty for structured results.
+ */
+export const mcpResultFile = (): GeneratedFile =>
+  file(
+    "app/services/mcp_result.ts",
+    `import app from '@adonisjs/core/services/app'
+import { BaseSerializer } from '@adonisjs/core/transformers'
+import type { LucidPaginatorMetaData } from '@adonisjs/core/types/transformers'
+import type { ToolContext } from '@jrmc/adonis-mcp/types/context'
+
+class McpSerializer extends BaseSerializer<{
+  Wrap: 'data'
+  PaginationMetaData: LucidPaginatorMetaData
+}> {
+  wrap: 'data' = 'data'
+
+  definePaginationMetaData(metaData: unknown): LucidPaginatorMetaData {
+    if (!this.isLucidPaginatorMetaData(metaData)) {
+      throw new Error('Invalid pagination metadata: expected Lucid pagination keys')
+    }
+    return metaData
+  }
+}
+
+const serializer = new McpSerializer()
+
+/** Resolves transformers to plain JSON and answers with it as text and as structured content. */
+export async function toolResult(response: ToolContext['response'], data: Record<string, unknown>) {
+  const plain = (await serializer.serializeWithoutWrapping(
+    data,
+    app.container.createResolver()
+  )) as Record<string, unknown>
+  return [response.text(JSON.stringify(plain)), response.structured(plain)]
+}
+`,
+  );
 
 export const mcpConfigFile = (title: string): GeneratedFile =>
   file(
@@ -550,6 +594,7 @@ export const mcpFiles = (
 ): GeneratedFile[] => {
   const files: GeneratedFile[] = [
     mcpConfigFile(options.title),
+    mcpResultFile(),
     mcpMiddlewareFile(options.rbac),
     accessTokensMigration(1_810_000_000_000),
     mcpTokenCommandFile(),

@@ -9,7 +9,7 @@ import type {
 import { FdeaService } from "../src/application/FdeaService.js";
 import { callTool } from "../src/application/tools.js";
 import { ok } from "../src/domain/result.js";
-import { ProjectStore } from "../src/store/ProjectStore.js";
+import { DiskProjectStore } from "../src/store/DiskProjectStore.js";
 import {
   PROCESS_TEXT,
   purchaseMockData,
@@ -40,6 +40,15 @@ const generator: ApplicationGenerator = {
       limitations: [],
     });
   },
+  backlog: () => [
+    {
+      page: "purchase_requests/index",
+      route: "purchase_requests.index",
+      purpose: "List Purchase Requests",
+      props: ["purchaseRequests: Data.PurchaseRequest[]"],
+      permission: "purchase_request.list",
+    },
+  ],
 };
 
 const call = async (name: Parameters<typeof callTool>[1], input: unknown) => {
@@ -61,7 +70,7 @@ beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "fdea-test-"));
   generated = [];
   service = new FdeaService({
-    store: new ProjectStore(home),
+    store: new DiskProjectStore(home),
     ocr: {
       recognize: async () => ({ text: "", confidence: 0, limitation: "stub" }),
     },

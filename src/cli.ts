@@ -18,6 +18,8 @@ export interface CliDeps {
   readonly service: () => FdeaService;
   readonly io: CliIo;
   readonly cwd: string;
+  /** Environment of the cloud commands (serve, db, account). */
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 const readJsonFile = async (path: string, cwd: string): Promise<unknown> => {
@@ -384,6 +386,95 @@ export const runCli = async (
     .action(async (projectId: string) =>
       run("project_status", { project_id: projectId }, compact()),
     );
+
+  program
+    .command(TOOL_DESCRIPTIONS.get_implementation_plan.cli)
+    .description(describe("get_implementation_plan"))
+    .argument("<project_id>")
+    .action(async (projectId: string) =>
+      run("get_implementation_plan", { project_id: projectId }, compact()),
+    );
+
+  const env = deps.env ?? process.env;
+  const cloud = () => import("./cloud/commands.js");
+
+  program
+    .command("serve")
+    .description(
+      "Run the cloud MCP server over Streamable HTTP at /mcp, authenticated with account API keys. Needs DATABASE_URL and S3_* (see README).",
+    )
+    .option(
+      "--host <host>",
+      "interface to listen on (default FDEA_HOST or 127.0.0.1)",
+    )
+    .option(
+      "--port <port>",
+      "port to listen on (default FDEA_PORT or 8787)",
+      parseInteger,
+    )
+    .action(async (options: { host?: string; port?: number }) => {
+      exitCode = await (await cloud()).runServe(options, env, deps.io);
+    });
+
+  program
+    .command("db")
+    .description("Cloud database administration (DATABASE_URL).")
+    .command("migrate")
+    .description("Apply pending PostgreSQL migrations.")
+    .action(async () => {
+      exitCode = await (await cloud()).runDbMigrate(env, deps.io);
+    });
+
+  const account = program
+    .command("account")
+    .description("Cloud accounts and API keys (DATABASE_URL).");
+  account
+    .command("create")
+    .description("Create an account.")
+    .requiredOption("--handle <handle>", "unique account handle")
+    .action(async (options: { handle: string }) => {
+      exitCode = await (
+        await cloud()
+      ).runAccountCommand(
+        { kind: "create", handle: options.handle },
+        env,
+        deps.io,
+      );
+    });
+  account
+    .command("list")
+    .description("List accounts and their active key counts.")
+    .action(async () => {
+      exitCode = await (
+        await cloud()
+      ).runAccountCommand({ kind: "list" }, env, deps.io);
+    });
+  account
+    .command("key-create")
+    .description("Issue an API key for an account. The key is shown once.")
+    .requiredOption("--handle <handle>", "account handle")
+    .action(async (options: { handle: string }) => {
+      exitCode = await (
+        await cloud()
+      ).runAccountCommand(
+        { kind: "key-create", handle: options.handle },
+        env,
+        deps.io,
+      );
+    });
+  account
+    .command("key-revoke")
+    .description("Revoke an API key by its prefix (fdea_<prefix>_...).")
+    .requiredOption("--prefix <prefix>", "key prefix")
+    .action(async (options: { prefix: string }) => {
+      exitCode = await (
+        await cloud()
+      ).runAccountCommand(
+        { kind: "key-revoke", prefix: options.prefix },
+        env,
+        deps.io,
+      );
+    });
 
   program
     .command("setup")

@@ -1,6 +1,21 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg">
+    <img src="docs/media/logo-light.svg" alt="FDEA: an octopus printed in black dots with a red rim light, beside the name FDEA" width="480">
+  </picture>
+</p>
+
 # Forward Deploy Engineering Anything
 
 Give an agent your documentation. FDEA turns it into a tailor-made, production-ready Vue application — [AdonisJS](https://adonisjs.com) fullstack or Astro static — with real data, or as a prototype filled with mock data derived from your documents.
+
+<p align="center">
+  <a href="docs/media/fdea-film.mp4?raw=true">
+    <img src="docs/media/fdea-film-preview.webp" alt="Preview of the FDEA film: an octopus reads a company's documents and turns them into working software" width="800">
+  </a>
+  <br>
+  <a href="docs/media/fdea-film.mp4?raw=true">Download the film with sound (52 s, 9 MB)</a>
+</p>
 
 FDEA is an MCP server and a CLI that share one workflow:
 
@@ -59,8 +74,60 @@ Ask your agent to build software from your documents. The bundled skill (`skills
 | `approve_database_schema`               | `approve-schema`          | Record schema approval (required on the fullstack stack)                            |
 | `generate_application`                  | `generate`                | Generate the application (with mock data for a prototype)                           |
 | `project_status`                        | `status`                  | What still blocks generation                                                        |
+| `get_implementation_plan`               | `plan`                    | Roadmap the agent follows after generation (also shipped as `ROADMAP.md`)           |
 
 Every CLI command prints JSON. Projects live in `~/.fdea` (override with `FDEA_HOME`).
+
+## Cloud server
+
+`fdea serve` runs the same tools as a multi-account MCP server over Streamable HTTP. Models are built remotely; the application is generated in the background and delivered as a zip archive that the agent downloads and finishes locally, guided by `get_implementation_plan` and `ROADMAP.md`. The local `fdea mcp` server is unchanged.
+
+It requires PostgreSQL (accounts, API keys, project state, generation jobs) and an S3 bucket (source text and files, generated archives):
+
+| Variable                    | Purpose                                                        |
+| --------------------------- | -------------------------------------------------------------- |
+| `DATABASE_URL`              | PostgreSQL connection string (required)                        |
+| `S3_ACCESS_KEY_ID`          | S3 credentials (required)                                      |
+| `S3_SECRET_ACCESS_KEY`      | S3 credentials (required)                                      |
+| `S3_REGION`, `S3_BUCKET`    | Bucket location (required)                                     |
+| `S3_ENDPOINT`               | S3-compatible endpoint such as MinIO (optional, path-style)    |
+| `FDEA_HOST`, `FDEA_PORT`    | Listen address (default `127.0.0.1:8787`)                      |
+| `FDEA_SIGNED_URL_SECONDS`   | Lifetime of signed download URLs (default `3600`)              |
+| `FDEA_GENERATE_CONCURRENCY` | Generations run at once, one per account at a time (default 2) |
+| `FDEA_WORK_DIR`             | Parent of ephemeral generation workspaces (default OS temp)    |
+
+Accounts and keys are created by an operator; there is no self-serve sign-up:
+
+```bash
+npm run db:migrate
+npm run account:create -- --handle acme
+npm run account:key-create -- --handle acme      # prints fdea_<prefix>_<secret> once
+npm run account:list
+npm run account:key-revoke -- --prefix <prefix>
+npm run serve -- --host 0.0.0.0 --port 8787      # fdea serve
+```
+
+The server refuses to start when PostgreSQL is unreachable or not migrated, or when the bucket is not writable. Only a SHA-256 hash of each key is stored. Agents connect with the key as a bearer token:
+
+```json
+{
+  "mcpServers": {
+    "fdea": {
+      "type": "http",
+      "url": "https://fdea.example.com/mcp",
+      "headers": { "Authorization": "Bearer fdea_<prefix>_<secret>" }
+    }
+  }
+}
+```
+
+What differs from the local server:
+
+- `create_project` takes no `out_dir`.
+- `ingest_source` accepts `url` or `inline` (base64 for files), not `path`. URLs must resolve to public addresses.
+- `list_sources` returns signed `media_url`s for stored images instead of `stored_path`.
+- `generate_application` queues a job and returns its `job_id`. `project_status` reports `generation_job` and, once it succeeded, a signed `artifact_url` for the zip (no `node_modules`; run `npm ci`).
+- A job left running by a restart is marked failed; call `generate_application` again.
 
 ## Design
 
@@ -68,7 +135,7 @@ Design tokens come from sources ingested with the design role (CSS custom proper
 
 ## What is generated
 
-- **Fullstack**: data layer, HTTP, auth, optional RBAC, design tokens, login/error shell, shadcn-style primitives, and `UI.md` describing the process pages the agent must build.
+- **Fullstack**: data layer, HTTP, auth, optional RBAC, design tokens, login/error shell, shadcn-style primitives, typed stub pages (props only, no UI) so the foundation typechecks, and `UI.md` describing the process pages the agent must build in their place.
 - **Cloud** applications use PostgreSQL through `DB_*` variables. **Local** applications use a SQLite file under `storage/`.
 - Fullstack foundations always use **Amazon SES** for mail (`SES_*`) and **Amazon S3** for file storage (`S3_*`).
 - **With RBAC**, each actor becomes a role and each operation a permission (`entity.operation`). A seeder creates roles and permissions; policies guard every action. The agent UI should hide what a user cannot do.

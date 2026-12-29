@@ -15,8 +15,9 @@ export const TOOL_INPUTS = {
     out_dir: z
       .string()
       .min(1)
+      .optional()
       .describe(
-        "Absolute path of the directory the application is generated into. Must be absent or empty.",
+        "Local server only (required there): absolute path of the directory the application is generated into. Must be absent or empty. The cloud server ignores it and delivers a zip archive.",
       ),
     skip_pain: z
       .boolean()
@@ -37,7 +38,7 @@ export const TOOL_INPUTS = {
       .min(1)
       .optional()
       .describe(
-        "Absolute path of a local file (pdf, docx, md, txt, html, png, jpg, webp, gif).",
+        "Local server only: absolute path of a local file (pdf, docx, md, txt, html, png, jpg, webp, gif). The cloud server cannot read your disk; send the file as inline base64 instead.",
       ),
     inline: z
       .object({
@@ -159,6 +160,7 @@ export const TOOL_INPUTS = {
   },
   generate_application: { project_id: projectId },
   project_status: { project_id: projectId },
+  get_implementation_plan: { project_id: projectId },
 } as const;
 
 export type ToolName = keyof typeof TOOL_INPUTS;

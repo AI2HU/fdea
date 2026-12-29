@@ -4,9 +4,15 @@ import type {
   ApplicationGenerator,
   GenerationInput,
 } from "../../application/ports.js";
-import type { GenerationResult } from "../../contracts/project.js";
+import type { ProcessModel } from "../../contracts/processModel.js";
+import type {
+  GenerationResult,
+  UiBacklogItem,
+} from "../../contracts/project.js";
 import type { FdeaError, Result } from "../../domain/result.js";
+import { backlogItems } from "../adonis/emitUi.js";
 import { buildPlan } from "../adonis/plan.js";
+import { file } from "../files.js";
 import { SpawnRunner, tail, type CommandRunner } from "../runner.js";
 import {
   execStep,
@@ -60,6 +66,10 @@ export class AstroGenerator implements ApplicationGenerator {
       input.outDir,
       (outDir) => this.run(input, outDir),
     );
+  }
+
+  backlog(model: ProcessModel): UiBacklogItem[] {
+    return backlogItems(staticBacklog(buildPlan(model)));
   }
 
   private exec(
@@ -124,7 +134,7 @@ export class AstroGenerator implements ApplicationGenerator {
     await this.patch(outDir, "tsconfig.json", astroTsconfig);
     await this.patch(outDir, "package.json", astroPackageJson);
 
-    const files = emitSite(input);
+    const files = [...emitSite(input), file("ROADMAP.md", input.roadmap)];
     await writeAll(outDir, files);
 
     const plan = buildPlan(input.model);
@@ -181,12 +191,7 @@ export class AstroGenerator implements ApplicationGenerator {
       mcp: false,
       design_kind: input.design.kind,
       files: files.map((generated) => generated.path),
-      ui_backlog: backlog.map((item) => ({
-        page: item.page,
-        route: item.route,
-        purpose: item.purpose,
-        props: [...item.props],
-      })),
+      ui_backlog: backlogItems(backlog),
       verification: {
         typecheck: passed ? "passed" : "failed",
         build: built ? "passed" : "failed",

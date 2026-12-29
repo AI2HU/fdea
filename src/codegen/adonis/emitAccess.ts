@@ -346,6 +346,11 @@ export default class UserCreate extends BaseCommand {
   @flags.string({ description: 'Email address' })
   declare email?: string
 
+  @flags.string({
+    description: 'Password (min 8 characters); prompted when omitted. Lets scripts, CI and agents create users without a terminal.',
+  })
+  declare password?: string
+
   @flags.string({ description: 'Role slug' })
   declare role?: string
 
@@ -375,7 +380,7 @@ export default class UserCreate extends BaseCommand {
       return
     }
 
-    const password = await this.prompt.secure('Password (min 8 characters)')
+    const password = this.password ?? (await this.prompt.secure<string>('Password (min 8 characters)'))
     if (password.length < 8) {
       this.logger.error('The password must have at least 8 characters.')
       this.exitCode = 1
@@ -401,12 +406,17 @@ export default class UserCreate extends BaseCommand {
   @flags.string({ description: 'Email address' })
   declare email?: string
 
+  @flags.string({
+    description: 'Password (min 8 characters); prompted when omitted. Lets scripts, CI and agents create users without a terminal.',
+  })
+  declare password?: string
+
   async run() {
     const { default: User } = await import('#models/user')
 
     const email = this.email ?? (await this.prompt.ask('Email address'))
     const fullName = this.fullName ?? (await this.prompt.ask('Full name'))
-    const password = await this.prompt.secure('Password (min 8 characters)')
+    const password = this.password ?? (await this.prompt.secure<string>('Password (min 8 characters)'))
     if (password.length < 8) {
       this.logger.error('The password must have at least 8 characters.')
       this.exitCode = 1

@@ -114,7 +114,7 @@ ${authorize(plan, "create", options)}${loads === "" ? "" : `${loads}\n`}
 
   async store({ request, response, session${options.rbac ? ", bouncer" : ""} }: HttpContext) {
 ${authorize(plan, "create", options)}    const payload = await request.validateUsing(create${names.model}Validator)
-    const ${names.singularVar} = await ${names.model}.create(${attributesExpression(plan, "create")})
+    ${plan.crud.has("view") ? `const ${names.singularVar} = ` : ""}await ${names.model}.create(${attributesExpression(plan, "create")})
 
     session.flash('success', ${quote(`${names.label} created.`)})
     return ${afterWrite(plan, names.singularVar)}

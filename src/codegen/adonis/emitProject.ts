@@ -30,7 +30,8 @@ import {
   shellFiles,
   viteConfigFile,
 } from "./emitShell.js";
-import { uiContractFile } from "./emitUi.js";
+import { stubPageFiles, uiContractFile } from "./emitUi.js";
+import { dockerFiles } from "./mailDrive.js";
 import { file, type GeneratedFile } from "../files.js";
 import { buildPlan, type GenerationPlan } from "./plan.js";
 
@@ -142,11 +143,10 @@ ${model.unknowns.map((unknown) => `- ${unknown.question}`).join("\n")}
       ? `## Deployment
 
 1. Provision a PostgreSQL database and set \`DB_HOST\`, \`DB_PORT\`, \`DB_USER\`, \`DB_PASSWORD\`, \`DB_DATABASE\`.
-2. Configure Amazon SES (\`SES_ACCESS_KEY_ID\`, \`SES_SECRET_ACCESS_KEY\`, \`SES_REGION\`, \`SES_FROM_ADDRESS\`, \`SES_FROM_NAME\`) and Amazon S3 (\`S3_ACCESS_KEY_ID\`, \`S3_SECRET_ACCESS_KEY\`, \`S3_REGION\`, \`S3_BUCKET\`).
+2. Configure Amazon SES (\`SES_ACCESS_KEY_ID\`, \`SES_SECRET_ACCESS_KEY\`, \`SES_REGION\`, \`SES_FROM_ADDRESS\`, \`SES_FROM_NAME\`) and Amazon S3 (\`S3_ACCESS_KEY_ID\`, \`S3_SECRET_ACCESS_KEY\`, \`S3_REGION\`, \`S3_BUCKET\`) in the host environment (not in the image).
 3. Set \`NODE_ENV=production\`, \`HOST=0.0.0.0\`, \`PORT\`, \`APP_URL\` and a secret \`APP_KEY\` (\`node ace generate:key --show\`).
-4. \`npm ci && node ace build\`
-5. From \`build/\`: \`npm ci --omit=dev\`, \`node ace migration:run --force\`, \`node ace db:seed\`, then \`node bin/server.js\`.
-6. Create the first user from \`build/\`: \`node ace user:create\`.`
+4. Build with the included \`Dockerfile\` (Coolify / \`docker build\`). The image build stubs SES/S3 only for \`ace build\`; real credentials come from runtime env.
+5. After the container starts: \`node ace migration:run --force\`, \`node ace db:seed\`, then \`node ace user:create\`.`
       : `## Running locally
 
 Run every command from the project root. The database is \`storage/db.sqlite3\`; back it up to keep your data. Mail uses Amazon SES (\`SES_*\`) and file storage uses Amazon S3 (\`S3_*\`); replace the \`changeme\` placeholders in \`.env\` before sending mail or uploading files.
@@ -186,7 +186,7 @@ npm install
 
 ${deploy}
 
-Sign-up is closed. Users are created with \`node ace user:create\`.
+Sign-up is closed. Users are created with \`node ace user:create\`; it prompts for anything left out, so scripts, CI and agents pass every flag: \`node ace user:create --email=you@example.com --full-name="You" --password=...${rbac ? " --role=<slug>" : ""}\`.
 `,
   );
 };
@@ -230,6 +230,7 @@ export const emitProject = (input: GenerationInput): GeneratedFile[] => {
   files.push(cssFile(design.tokens), componentsJsonFile(), viteConfigFile());
   files.push(appEntryFile(model.title), inertiaLayout(model.title));
   files.push(...shellFiles(model.title, model.summary, plan, rbac));
+  files.push(...stubPageFiles(plan));
   if (mcp) files.push(...mcpFiles(plan, { rbac, title: model.title }));
   files.push(
     uiContractFile(model.title, plan, {
@@ -239,6 +240,7 @@ export const emitProject = (input: GenerationInput): GeneratedFile[] => {
     }),
   );
   files.push(readme(input, plan));
+  files.push(...dockerFiles(model.title));
   return files;
 };
 

@@ -1,5 +1,21 @@
+import { file, type GeneratedFile } from "../files.js";
+
 const ENV_SCHEMA_MARKER = "  // Session";
 const ENV_FILE_MARKER = "# Session";
+const ENV_CREATE_MARKER = "export default await Env.create(";
+
+/** Build-time stubs so `node ace build` can boot without real cloud credentials. */
+export const BUILD_ENV_STUBS = {
+  SES_ACCESS_KEY_ID: "build",
+  SES_SECRET_ACCESS_KEY: "build",
+  SES_REGION: "eu-west-1",
+  SES_FROM_ADDRESS: "build@example.com",
+  SES_FROM_NAME: "build",
+  S3_ACCESS_KEY_ID: "build",
+  S3_SECRET_ACCESS_KEY: "build",
+  S3_REGION: "eu-west-1",
+  S3_BUCKET: "build",
+} as const;
 
 export const mailConfig = (): string => `import env from '#start/env'
 import { defineConfig, transports } from '@adonisjs/mail'
@@ -57,11 +73,14 @@ declare module '@adonisjs/drive/types' {
 }
 `;
 
-export const mailDriveEnvSchema = (source: string): string | undefined =>
-  source.includes(ENV_SCHEMA_MARKER)
-    ? source.replace(
-        ENV_SCHEMA_MARKER,
-        `  // Amazon SES
+export const mailDriveEnvSchema = (source: string): string | undefined => {
+  if (!source.includes(ENV_SCHEMA_MARKER)) return undefined;
+  if (!source.includes(ENV_CREATE_MARKER)) return undefined;
+  if (source.includes("SES_ACCESS_KEY_ID:")) return source;
+
+  return source.replace(
+    ENV_SCHEMA_MARKER,
+    `  // Amazon SES
   SES_ACCESS_KEY_ID: Env.schema.string(),
   SES_SECRET_ACCESS_KEY: Env.schema.string(),
   SES_REGION: Env.schema.string(),
@@ -75,8 +94,8 @@ export const mailDriveEnvSchema = (source: string): string | undefined =>
   S3_BUCKET: Env.schema.string(),
 
 ${ENV_SCHEMA_MARKER}`,
-      )
-    : undefined;
+  );
+};
 
 export const mailDriveEnvFile = (
   source: string,
@@ -101,6 +120,74 @@ S3_BUCKET=changeme
 ${ENV_FILE_MARKER}`,
       )
     : undefined;
+
+const shellAssign = (key: string, value: string): string =>
+  `${key}=${JSON.stringify(value)}`;
+
+const buildEnvLines = (fromName: string): string =>
+  [
+    shellAssign("NODE_ENV", "development"),
+    shellAssign("PORT", "3333"),
+    shellAssign("HOST", "127.0.0.1"),
+    shellAssign("LOG_LEVEL", "info"),
+    shellAssign("APP_KEY", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    shellAssign("SESSION_DRIVER", "cookie"),
+    shellAssign("DB_CONNECTION", "sqlite"),
+    ...Object.entries({
+      ...BUILD_ENV_STUBS,
+      SES_FROM_NAME: fromName,
+    }).map(([key, value]) => shellAssign(key, value)),
+  ]
+    .map((line) => `    ${line} \\`)
+    .join("\n");
+
+export const dockerFiles = (fromName: string): GeneratedFile[] => [
+  file(
+    "Dockerfile",
+    `FROM node:24-bookworm-slim AS build
+
+RUN apt-get update \\
+  && apt-get install -y --no-install-recommends python3 make g++ \\
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+
+# ace build boots start/env.ts; stub every required variable (no real secrets).
+RUN ${buildEnvLines(fromName)}
+    node ace codegen \\
+  && node ace build \\
+  && cd build \\
+  && npm ci --omit=dev \\
+  && npm cache clean --force
+
+FROM node:24-bookworm-slim
+WORKDIR /app
+ENV NODE_ENV=production \\
+    HOST=0.0.0.0 \\
+    PORT=3333 \\
+    LOG_LEVEL=info \\
+    SESSION_DRIVER=cookie
+COPY --from=build /src/build ./
+EXPOSE 3333
+CMD ["node", "bin/server.js"]
+`,
+  ),
+  file(
+    ".dockerignore",
+    `node_modules
+build
+tmp
+storage
+public/assets
+.env
+.env.*
+.git
+`,
+  ),
+];
 
 export const ensureMailDriveRc = (source: string): string | undefined => {
   let next = source;

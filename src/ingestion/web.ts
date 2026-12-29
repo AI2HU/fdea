@@ -3,7 +3,7 @@ import { parseHTML } from "linkedom";
 import type { DesignCues } from "../contracts/project.js";
 import { parseColor, toHex } from "../design/color.js";
 import { cuesFromCss, mergeCues } from "./designCues.js";
-import { nodeToText } from "./htmlText.js";
+import { fragmentToText, nodeToText } from "./htmlText.js";
 import type { Extraction, Fetcher } from "./types.js";
 
 const MAX_STYLESHEETS = 3;
@@ -69,13 +69,8 @@ export const extractWeb = async (
         article !== null &&
         (article.textContent ?? "").trim().length >= 200
       ) {
-        const { document } = parseHTML(
-          `<body>${article.content ?? ""}</body>`,
-        ) as unknown as {
-          document: { body: unknown };
-        };
         const title = article.title ?? "";
-        const text = nodeToText(document.body);
+        const text = fragmentToText(article.content ?? "");
         return title === "" ? text : `# ${title}\n\n${text}`;
       }
     } catch {

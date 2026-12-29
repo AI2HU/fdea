@@ -47,10 +47,10 @@ A static site cannot persist writes. When the process needs users to create, upd
     - **With RBAC:** `get_access_matrix`, show `access.summary` (each role and what it may do) to the user, and ask role by role whether each one should have exactly these permissions. Record the decision with `approve_access_matrix`. When the user wants a change, change the actors of the affected steps, resubmit the process model, and ask again. A new process model invalidates approval.
 11. `get_design_spec`. If no design source gave tokens and you can derive them from a design image or page, call `submit_design_spec`. Otherwise the shadcn default is used.
 12. **Prototype only:** `submit_mock_data` with realistic records for every entity, derived from the context of the sources: their vocabulary, names, places, currencies, volumes, languages and states. Fictional only, never real personal data. FDEA checks types, enums, references and uniqueness. It stays valid across a new process model only while it still validates.
-13. `generate_application`. It refuses until every blocker is resolved; `project_status` lists them.
-14. **Plan before any code.** Read `UI.md` and `ui_backlog`, then write a multi-step implementation plan: shared layout and navigation, then each backlog page with its route, props and mutations (and, with RBAC, the permission each page and action checks), then verification. Show the plan to the user before writing any code; implement it step by step afterwards.
+13. `generate_application`. It refuses until every blocker is resolved; `project_status` lists them. On the cloud server it queues a job: poll `project_status` until `generation_job.status` is `succeeded`, then download the zip from `artifact_url` and unzip it into an empty local directory (see [Cloud server](#cloud-server)).
+14. **Plan before any code.** Call `get_implementation_plan` (or read `ROADMAP.md` in the application) and follow its `steps` and `acceptance`. Read `UI.md` and `ui_backlog`, then write a multi-step implementation plan: shared layout and navigation, then each backlog page with its route, props and mutations (and, with RBAC, the permission each page and action checks), then verification. Show the plan to the user before writing any code; implement it step by step afterwards.
 15. **Build the UI yourself** in the generated app directory, following that plan:
-    - **Fullstack:** Implement every backlog page under `inertia/pages/*.vue`, wired to the documented routes. Keep login and error pages working. When RBAC is on, use `useCan` / shared `permissions`. Finish with `npm run typecheck` and `node ace build`.
+    - **Fullstack:** Each backlog page already exists under `inertia/pages/*.vue` as a typed stub (marked `FDEA stub page`, props only). Replace every stub with the real page, wired to the documented routes, keeping its props in step with the controller. Keep login and error pages working. When RBAC is on, use `useCan` / shared `permissions`. Finish with `npm run typecheck` and `node ace build`.
     - **Static:** Implement every backlog page under `src/pages/*.astro` with `getCollection` / `getEntry` (dynamic pages export `getStaticPaths`). Use Vue components with `client:*` only for interactive islands. Do not invent records in `src/data/` beyond the submitted mock data. Finish with `npm run typecheck` and `npm run build`.
 
 ## After generation
@@ -58,6 +58,16 @@ A static site cannot persist writes. When the process needs users to create, upd
 Report `verification.typecheck`, that every backlog page exists, your own checks, the `limitations`, and the output directory. Tell the user to run the setup commands from the generated `README.md`.
 
 When `mcp` is on, the fullstack application is AI-native: it exposes `/mcp` with process tools. Create an access token with `node ace mcp:token`. When RBAC is on, every tool checks the same Bouncer permissions as the UI. When `mcp` is off, there is no `/mcp` endpoint.
+
+## Cloud server
+
+When FDEA is connected over HTTP (a remote URL with a bearer API key), the workflow is the same with these differences:
+
+- `create_project` takes no `out_dir`; the application is delivered as a zip archive.
+- `ingest_source` cannot read local paths. Send files as `inline` with `base64` and `media_type`, or pass a public `url`.
+- `list_sources` returns a signed `media_url` for stored images; open it to view the image.
+- `generate_application` returns a `job_id` immediately. Poll `project_status` (`generation_job`) until it is `succeeded` or `failed`. A failed job reports `error`; fix the cause and call it again.
+- Download `artifact_url` (signed and short-lived; call `project_status` or `get_implementation_plan` again for a fresh one), unzip it locally, run `npm ci`, then follow `get_implementation_plan` step by step. All UI work happens locally.
 
 ## Skip pain analysis
 
